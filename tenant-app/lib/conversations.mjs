@@ -786,6 +786,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     mount,
     docSave,
     tools: rt.names,
+    isBusy: () => busy.size > 0,
     stop() {
       for (const j of busy.values()) j.cancel()
     },

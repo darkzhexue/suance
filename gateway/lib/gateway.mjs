@@ -54,6 +54,37 @@ function normalizeUserInput(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    timeout,
+  ]);
+}
+
+function renderStartingHtml() {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="1">
+<title>工作区正在启动</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f6fb;color:#1c2434;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.card{max-width:440px;padding:36px 32px;border-radius:18px;background:#fff;border:1px solid #e3e8f0;box-shadow:0 12px 36px rgba(16,24,40,.08);text-align:center}
+.spin{width:42px;height:42px;margin:0 auto 18px;border-radius:50%;border:4px solid #e3e8f0;border-top-color:#2f5bea;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#6b778c;font-size:14px;line-height:1.7}
+</style>
+</head>
+<body><main class="card"><div class="spin"></div><h1>工作区正在启动，请稍后…</h1><p>空闲超过一小时的容器已自动休眠，正在为你唤醒工作区，通常只需几秒钟。</p></main></body>
+</html>`;
+}
+
 /** 服务端内部 JSON 请求（共享服务/租户内部接口），带超时和响应大小限制。 */
 function requestJson(urlString, { method = 'GET', headers = {}, body, timeoutMs = 8000, maxBytes = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
@@ -117,6 +148,194 @@ export function createGateway(options = {}) {
   const tenantHostRe = new RegExp(`^([a-z][a-z0-9-]{1,19})\\.${escapeRegex(config.baseDomain)}$`);
   const secrets = [config.gatewayAuthSecret, config.sharedServiceToken, config.sharedAdminToken].filter((s) => s && s.length >= 4);
   const sharedDocsAdminBase = String(config.sharedDocsAdminUrl || '').replace(/\/+$/, '');
+
+  // ---------- tenant runtime / idle sleep ----------
+
+  const tenantRuntime = new Map();
+
+  function runtimeOf(name) {
+    let state = tenantRuntime.get(name);
+    if (!state) {
+      let runningFlag = null;
+      let last = 0;
+      try {
+        runningFlag = store.getSetting('tenant_running:' + name);
+        last = Number(store.getSetting('tenant_last_active:' + name) || 0) || 0;
+      } catch {}
+      const now = Date.now();
+      state = {
+        running: runningFlag !== '0',
+        lastActiveAt: last || now,
+        persistedAt: last ? now : 0,
+        active: 0,
+        wake: null,
+        wakeError: null,
+      };
+      tenantRuntime.set(name, state);
+    }
+    return state;
+  }
+
+  function setTenantRunning(name, running) {
+    const rt = runtimeOf(name);
+    rt.running = Boolean(running);
+    try {
+      store.setSetting('tenant_running:' + name, running ? '1' : '0');
+    } catch {}
+  }
+
+  function touchActivity(name, { persist = false } = {}) {
+    const rt = runtimeOf(name);
+    const now = Date.now();
+    rt.lastActiveAt = now;
+    if (persist || now - rt.persistedAt >= 60000) {
+      rt.persistedAt = now;
+      try {
+        store.setSetting('tenant_last_active:' + name, String(now));
+      } catch {}
+    }
+  }
+
+  function trackActivity(name) {
+    const rt = runtimeOf(name);
+    rt.active += 1;
+    touchActivity(name);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      rt.active = Math.max(0, rt.active - 1);
+      touchActivity(name);
+    };
+  }
+
+  async function tenantIsBusy(user) {
+    try {
+      const result = await requestJson(`http://127.0.0.1:${Number(user.tenant_port)}/api/gateway/busy`, {
+        timeoutMs: 3000,
+        headers: {
+          Host: `${user.name}.${config.baseDomain}`,
+          'X-Suance-Gateway': config.gatewayAuthSecret,
+          'X-Suance-User': user.name,
+        },
+      });
+      if (result.status === 200 && result.json && typeof result.json.busy === 'boolean') return result.json.busy;
+      if (result.status === 404) return false;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function inspectTenantRunning(user) {
+    try {
+      const status = await provisioner.tenantStatus(user.name);
+      return Boolean(status.exists && status.running);
+    } catch {
+      return runtimeOf(user.name).running;
+    }
+  }
+
+  async function waitTenantReady(user, port, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = '工作区启动超时';
+    while (Date.now() < deadline) {
+      try {
+        const result = await requestJson(`http://127.0.0.1:${Number(port)}/healthz`, {
+          timeoutMs: Math.min(1500, Math.max(200, deadline - Date.now())),
+          headers: {
+            Host: `${user.name}.${config.baseDomain}`,
+            'X-Suance-Gateway': config.gatewayAuthSecret,
+            'X-Suance-User': user.name,
+          },
+        });
+        if (result.status === 200 && result.json && result.json.ok === true) return true;
+        lastError = '工作区健康检查返回 HTTP ' + result.status;
+      } catch (err) {
+        lastError = (err && err.message) || '工作区尚未监听';
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error(lastError === '工作区尚未监听' ? '工作区启动超时' : lastError);
+  }
+
+  function wakeTenant(user) {
+    const rt = runtimeOf(user.name);
+    if (rt.wake) return rt.wake;
+    rt.wakeError = null;
+    rt.wake = (async () => {
+      try {
+        const status = await provisioner.tenantStatus(user.name);
+        let port = user.tenant_port;
+        if (!(status.exists && status.running)) {
+          const started = await withTimeout(
+            provisioner.ensureTenant(user.name),
+            config.tenantStartTimeoutMs,
+            '工作区启动超时',
+          );
+          if (started && started.port) port = started.port;
+        }
+        if (!port) throw new Error('工作区端口未分配');
+        await waitTenantReady(user, port, config.tenantStartTimeoutMs);
+        setTenantRunning(user.name, true);
+        touchActivity(user.name, { persist: true });
+        store.audit('system', 'wake', user.name, null);
+        return { ok: true };
+      } catch (err) {
+        const msg = sanitize((err && err.message) || '启动工作区失败', 160);
+        rt.wakeError = msg;
+        store.audit('system', 'wake_failed', user.name, msg);
+        return { ok: false, error: msg };
+      } finally {
+        rt.wake = null;
+      }
+    })();
+    return rt.wake;
+  }
+
+  let idleScanning = false;
+
+  async function scanIdleTenants() {
+    if (idleScanning || config.tenantIdleStopSec <= 0) return;
+    idleScanning = true;
+    try {
+      const idleMs = config.tenantIdleStopSec * 1000;
+      for (const user of store.listUsers()) {
+        if (user.status !== 'approved' || !user.tenant_port) continue;
+        const rt = runtimeOf(user.name);
+        if (rt.active > 0 || rt.wake) continue;
+        if (Date.now() - rt.lastActiveAt < idleMs) continue;
+        let status;
+        try {
+          status = await provisioner.tenantStatus(user.name);
+        } catch {
+          continue;
+        }
+        if (!(status.exists && status.running)) {
+          if (rt.running) setTenantRunning(user.name, false);
+          continue;
+        }
+        const busy = await tenantIsBusy(user);
+        if (busy === true) {
+          touchActivity(user.name, { persist: true });
+          continue;
+        }
+        if (busy === null) continue;
+        if (rt.active > 0 || rt.wake || rt.wakeError) continue;
+        if (Date.now() - rt.lastActiveAt < idleMs) continue;
+        try {
+          await provisioner.stopTenant(user.name);
+          setTenantRunning(user.name, false);
+          store.audit('system', 'idle-stop', user.name, `idle=${Math.round((Date.now() - rt.lastActiveAt) / 1000)}s`);
+        } catch (err) {
+          logError(new Error('idle-stop ' + user.name + ': ' + ((err && err.message) || err)));
+        }
+      }
+    } finally {
+      idleScanning = false;
+    }
+  }
+
   const logError = typeof options.onError === 'function' ? options.onError : (err) => console.error('[gateway]', err && err.message);
 
   let started = false;
@@ -319,6 +538,7 @@ export function createGateway(options = {}) {
   }
 
   async function handleSharedPublish(req, res, user) {
+    touchActivity(user.name);
     assertSameOriginJson(req);
     const body = await readJsonObject(req, 400 * 1024);
     const docId = typeof body.docId === 'string' ? body.docId.trim() : '';
@@ -501,6 +721,22 @@ export function createGateway(options = {}) {
       });
     }
 
+    if (pathname === '/api/workspace-status' && method === 'GET') {
+      const auth = sessionFromRequest(req);
+      if (!auth) return sendJson(res, 401, { ok: false, error: '未登录或会话已过期' });
+      const user = auth.user;
+      const rt = runtimeOf(user.name);
+      if (!rt.running && !rt.wake && !rt.wakeError) wakeTenant(user);
+      touchActivity(user.name);
+      const running = rt.running && !rt.wake;
+      return sendJson(res, 200, {
+        ok: true,
+        running,
+        starting: !running,
+        error: rt.wakeError || null,
+      });
+    }
+
     if (pathname === '/api/login' && method === 'POST') {
       const body = await readJsonObject(req);
       const name = normalizeUserInput(body.name);
@@ -537,10 +773,22 @@ export function createGateway(options = {}) {
       if (user.status === 'pending') throw new HttpError(403, '账号正在等待管理员审核，请稍后再试');
       if (user.status === 'disabled') throw new HttpError(403, '账号已被禁用，请联系管理员');
       if (user.status !== 'approved') throw new HttpError(403, '工作区开通失败，请联系管理员处理');
+      const wasRunning = await inspectTenantRunning(user);
+      let starting = false;
+      if (wasRunning) {
+        setTenantRunning(user.name, true);
+        touchActivity(user.name, { persist: true });
+      } else {
+        setTenantRunning(user.name, false);
+        starting = true;
+        wakeTenant(user);
+        touchActivity(user.name);
+      }
       issueSession(user, res);
       store.audit(user.name, 'login', user.name, null);
       return sendJson(res, 200, {
         ok: true,
+        starting,
         user: { name: user.name, role: user.role, status: user.status, workspaceUrl: workspaceUrl(user.name) },
       });
     }
@@ -663,6 +911,10 @@ export function createGateway(options = {}) {
         }
         store.audit(admin.name, 'create-user', name, `role=${role}`);
         const result = await runProvision(name, { actor: admin.name, action: 'approve' });
+        if (result.ok) {
+          setTenantRunning(name, true);
+          touchActivity(name, { persist: true });
+        }
         const payload = { ok: true, user: publicUser(result.user) };
         if (!result.ok) payload.error = result.error;
         return sendJson(res, 201, payload);
@@ -738,6 +990,8 @@ export function createGateway(options = {}) {
         if (!result.ok) {
           return sendJson(res, 502, { ok: false, error: result.error, user: publicUser(result.user) });
         }
+        setTenantRunning(name, true);
+        touchActivity(name, { persist: true });
         return sendJson(res, 200, { ok: true, user: publicUser(result.user) });
       }
 
@@ -760,6 +1014,7 @@ export function createGateway(options = {}) {
           warning = sanitize(err && err.message ? err.message : '停止容器失败');
           store.updateUser(name, { last_error: warning });
         }
+        setTenantRunning(name, false);
         store.audit(actor, 'disable', name, warning ? `stop_failed: ${warning}` : null);
         const payload = { ok: true, user: publicUser(store.getUser(name)) };
         if (warning) payload.warning = warning;
@@ -788,6 +1043,11 @@ export function createGateway(options = {}) {
           const msg = sanitize(err && err.message ? err.message : '容器操作失败');
           store.audit(actor, `${action}_failed`, name, msg);
           return sendJson(res, 502, { ok: false, error: msg });
+        }
+        if (action === 'stop') setTenantRunning(name, false);
+        else {
+          setTenantRunning(name, true);
+          touchActivity(name, { persist: true });
         }
         store.audit(actor, action, name, null);
         return sendJson(res, 200, { ok: true, user: publicUser(store.getUser(name)) });
@@ -828,6 +1088,36 @@ export function createGateway(options = {}) {
     if (pathname === '/api' || pathname.startsWith('/api/')) return true;
     if (pathname === '/healthz') return true;
     if (method !== 'GET' && method !== 'HEAD') return true;
+    return false;
+  }
+
+  function sendStarting(req, res, pathname, method) {
+    if (isApiRequest(pathname, method) || !String(req.headers.accept || '').includes('text/html')) {
+      req.resume();
+      sendJson(
+        res,
+        503,
+        { ok: false, starting: true, error: '工作区正在启动，请稍后…' },
+        { 'Retry-After': '1' },
+      );
+      return;
+    }
+    const body = renderStartingHtml();
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(method === 'HEAD' ? undefined : body);
+  }
+
+  function ensureAwakeOrStarting(req, res, user, pathname, method) {
+    const rt = runtimeOf(user.name);
+    if (rt.running && !rt.wake) return true;
+    touchActivity(user.name);
+    if (!rt.running && !rt.wake && !rt.wakeError) wakeTenant(user);
+    sendStarting(req, res, pathname, method);
     return false;
   }
 
@@ -884,6 +1174,7 @@ export function createGateway(options = {}) {
       await handleSharedPublish(req, res, auth.user);
       return;
     }
+    if (!ensureAwakeOrStarting(req, res, auth.user, pathname, method)) return;
 
     proxyToTenant(req, res, auth.user, tenantName);
   }
@@ -922,6 +1213,9 @@ export function createGateway(options = {}) {
   }
 
   function proxyToTenant(req, res, user, tenantName, { upstreamPath, canonicalHost, rewriteLocation = false } = {}) {
+    const releaseActivity = trackActivity(user.name);
+    res.once('finish', releaseActivity);
+    res.once('close', releaseActivity);
     const headers = buildUpstreamHeaders(req, user, tenantName, { canonicalHost });
     const upstream = http.request({
       host: '127.0.0.1',
@@ -996,6 +1290,7 @@ export function createGateway(options = {}) {
       pathname === '/api/register' ||
       pathname === '/api/logout' ||
       pathname === '/api/me' ||
+      pathname === '/api/workspace-status' ||
       pathname === '/api/admin' ||
       pathname.startsWith('/api/admin/')
     );
@@ -1067,6 +1362,7 @@ export function createGateway(options = {}) {
       await handleSharedPublish(req, res, auth.user);
       return;
     }
+    if (!ensureAwakeOrStarting(req, res, auth.user, sub, method)) return;
     proxyToTenant(req, res, auth.user, auth.user.name, {
       upstreamPath: sub + (url.search || ''),
       canonicalHost: config.publicHost,
@@ -1075,6 +1371,8 @@ export function createGateway(options = {}) {
   }
 
   function connectUpgrade(req, socket, head, user, tenantName, { upstreamPath, canonicalHost } = {}) {
+    const releaseActivity = trackActivity(user.name);
+    socket.once('close', releaseActivity);
     socket.pause();
     const upstream = net.connect({ host: '127.0.0.1', port: user.tenant_port });
     upstream.once('connect', () => {
@@ -1203,6 +1501,8 @@ export function createGateway(options = {}) {
     }
   });
 
+  let idleTimer = null;
+
   async function listen(port = config.port, host = config.host) {
     await new Promise((resolve, reject) => {
       const onError = (err) => reject(err);
@@ -1213,6 +1513,12 @@ export function createGateway(options = {}) {
       });
     });
     started = true;
+    if (config.tenantIdleStopSec > 0 && !idleTimer) {
+      idleTimer = setInterval(() => {
+        scanIdleTenants().catch((err) => logError(err));
+      }, Math.max(1, config.tenantIdleCheckSec) * 1000);
+      idleTimer.unref?.();
+    }
     const addr = server.address();
     return { host: addr.address, port: addr.port };
   }
@@ -1220,6 +1526,10 @@ export function createGateway(options = {}) {
   async function close() {
     if (closed) return;
     closed = true;
+    if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
     if (started) {
       await new Promise((resolve) => {
         server.close(() => resolve());

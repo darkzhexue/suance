@@ -62,6 +62,9 @@
 | `TENANT_UID` / `TENANT_GID` | `1000` / `1000` | 容器运行用户；root 运行时数据目录 chown 到该 UID/GID |
 | `DOCKER_BIN` | `docker` | docker 可执行文件；测试可指向 `.mjs` 假 docker |
 | `TENANT_MEMORY` / `TENANT_CPUS` / `TENANT_PIDS_LIMIT` | `320m` / `0.5` / `64` | 容器资源限制 |
+| `TENANT_IDLE_STOP_SEC` | `3600` | 租户无访问超过该秒数自动 `docker stop`（`0` 关闭）；活跃连接/进行中任务不停止 |
+| `TENANT_IDLE_CHECK_SEC` | `60` | 空闲检查间隔（秒） |
+| `TENANT_START_TIMEOUT_MS` | `20000` | 唤醒停止的租户容器超时（毫秒） |
 | `PROVISION_TIMEOUT_MS` | `45000` | API 等待开通的超时时间（超时标记 error，由管理员重试） |
 | `SESSION_TTL_SEC` | `604800` | 会话有效期（7 天） |
 

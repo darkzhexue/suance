@@ -141,7 +141,7 @@ function download(name, blob) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 3000)
 }
-async function api(url, body, raw = false) {
+async function api(url, body, raw = false, tries = 0) {
   const res = await fetch('./api/' + url, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -155,12 +155,15 @@ async function api(url, body, raw = false) {
     login()
     throw Error('')
   }
-  if (!res.ok)
-    throw Error(
-      res.status === 429
-        ? '操作频繁，请稍后重试'
-        : (await res.json().catch(() => ({}))).error || '请求失败',
-    )
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    if (res.status === 503 && data.starting && tries < 25) {
+      say(data.error || '工作区正在启动，请稍后…')
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      return api(url, body, raw, tries + 1)
+    }
+    throw Error(res.status === 429 ? '操作频繁，请稍后重试' : data.error || '请求失败')
+  }
   return raw ? res.blob() : res.json()
 }
 const run = (name, o) => api('tool/' + name, o)

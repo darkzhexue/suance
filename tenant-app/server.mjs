@@ -371,6 +371,11 @@ app.get('/api/gateway/docs', (req, res) => {
   if (req.gatewayUser !== tenantUser) return res.status(403).json({ error: '无权访问' })
   res.json({ docs: all(req.space, 'docs') })
 })
+app.get('/api/gateway/busy', (req, res) => {
+  if (!gatewayMode) return res.status(404).json({ error: '未找到' })
+  if (req.gatewayUser !== tenantUser) return res.status(403).json({ error: '无权访问' })
+  res.json({ busy: typeof chat.isBusy === 'function' ? chat.isBusy() : false })
+})
 app.post('/api/shared/refresh', async (req, res) => {
   await shared.refresh()
   res.json({ ok: true, docs: shared.current().docs.length })

@@ -101,6 +101,9 @@ export function loadConfig(env = process.env) {
     tenantCpus: String(env.TENANT_CPUS || '0.5'),
     tenantPidsLimit: intValue(env.TENANT_PIDS_LIMIT, 64),
     provisionTimeoutMs: intValue(env.PROVISION_TIMEOUT_MS, 45000),
+    tenantStartTimeoutMs: intValue(env.TENANT_START_TIMEOUT_MS, 20000),
+    tenantIdleStopSec: intValue(env.TENANT_IDLE_STOP_SEC, 3600),
+    tenantIdleCheckSec: intValue(env.TENANT_IDLE_CHECK_SEC, 60),
     sessionTtlSec: intValue(env.SESSION_TTL_SEC, DEFAULT_SESSION_TTL_SEC),
   });
 }

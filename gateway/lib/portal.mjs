@@ -55,6 +55,13 @@ input:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(47,
 .toast{position:sticky;top:10px;z-index:10;margin:0 0 16px;padding:11px 14px;border-radius:10px;font-size:14px;border:1px solid;background:#fff}
 .toast.ok{color:#0b6b3c;border-color:#b7e4c7;background:#effaf3}
 .toast.err{color:#9b2c2c;border-color:#f5c2c2;background:#fef2f2}
+.bootmask{position:fixed;inset:0;z-index:99;background:rgba(244,246,251,.95);display:flex;align-items:center;justify-content:center;padding:20px}
+.bootmask[hidden]{display:none}
+.bootcard{max-width:420px;padding:30px 28px;border-radius:16px;background:#fff;border:1px solid var(--line);box-shadow:0 12px 36px rgba(16,24,40,.12);text-align:center}
+.bootspin{width:36px;height:36px;margin:0 auto 16px;border-radius:50%;border:4px solid #e3e8f0;border-top-color:var(--brand);animation:bootspin .9s linear infinite}
+@keyframes bootspin{to{transform:rotate(360deg)}}
+.bootcard h3{margin:0 0 8px;font-size:17px}
+.bootcard .hint{margin:0}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;font-size:14px;margin:14px 0}
 .kv dt{color:var(--muted)}
 .kv dd{margin:0;word-break:break-all}
@@ -95,6 +102,13 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
 </header>
 <main class="wrap">
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="bootMask" class="bootmask" hidden>
+    <div class="bootcard">
+      <div class="bootspin" aria-hidden="true"></div>
+      <h3>工作区正在启动，请稍后…</h3>
+      <p class="hint">空闲超过一小时的容器已自动休眠，正在为你唤醒工作区，通常只需几秒钟，请勿关闭页面。</p>
+    </div>
+  </div>
 
   <section id="authView" class="grid" hidden>
     <div class="card">
@@ -199,6 +213,7 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
   var ROLE = { admin: '管理员', user: '普通用户' };
   var me = null;
   var toastTimer = null;
+  var bootTimer = null;
 
   function $(id) { return document.getElementById(id); }
   function esc(v) {
@@ -232,6 +247,38 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     try { res = await fetch(BASE.replace(/\\/$/, '') + path, init); } catch (e) { return { ok: false, status: 0, data: { ok: false, error: '网络错误，请检查连接后重试' } }; }
     try { data = await res.json(); } catch (e) { data = null; }
     return { ok: res.ok, status: res.status, data: data || {} };
+  }
+
+  function waitForWorkspace(url) {
+    $('bootMask').hidden = false;
+    var tries = 0;
+    if (bootTimer) clearInterval(bootTimer);
+    bootTimer = setInterval(async function () {
+      tries++;
+      var sr = await api('/api/workspace-status');
+      if (sr.ok && sr.data && sr.data.ok && sr.data.running) {
+        clearInterval(bootTimer);
+        bootTimer = null;
+        location.href = url;
+        return;
+      }
+      if (sr.status === 401) {
+        clearInterval(bootTimer);
+        bootTimer = null;
+        $('bootMask').hidden = true;
+        showAuth();
+        toast('登录已过期，请重新登录', 'err');
+        return;
+      }
+      if (tries >= 40) {
+        clearInterval(bootTimer);
+        bootTimer = null;
+        $('bootMask').hidden = true;
+        toast((sr.data && sr.data.error) || '工作区启动超时，请稍后重试', 'err');
+        var btn = $('loginForm').querySelector('button[type=submit]');
+        if (btn) btn.disabled = false;
+      }
+    }, 900);
   }
 
   function badge(status) {
@@ -295,7 +342,9 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     if (!r.ok || !r.data.ok) { toast(r.data.error || '登录失败', 'err'); return; }
     var u = r.data.user;
     if (u && u.workspaceUrl && u.status === 'approved') {
-      location.href = nextPath ? u.workspaceUrl.replace(/\\/$/, '') + nextPath : u.workspaceUrl;
+      var target = nextPath ? (u.workspaceUrl.slice(-1) === '/' ? u.workspaceUrl.slice(0, -1) : u.workspaceUrl) + nextPath : u.workspaceUrl;
+      if (r.data.starting) { waitForWorkspace(target); return; }
+      location.href = target;
       return;
     }
     toast('登录成功', 'ok');
@@ -321,6 +370,7 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
       toast('注册成功，正在登录…', 'ok');
       var lr = await api('/api/login', { method: 'POST', body: { name: name, password: password } });
       if (lr.ok && lr.data.ok && lr.data.user && lr.data.user.workspaceUrl) {
+        if (lr.data.starting) { waitForWorkspace(lr.data.user.workspaceUrl); return; }
         location.href = lr.data.user.workspaceUrl;
         return;
       }

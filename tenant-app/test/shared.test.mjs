@@ -397,6 +397,12 @@ test('容器租户服务 · 共享资料合并、library_search、只读保护�
     headers: { ...auth, 'x-suance-user': 'someone-else' },
   })
   assert.equal(wrongUser.status, 403)
+  const busy = await api('gateway/busy')
+  assert.deepEqual(busy, { busy: false })
+  const wrongBusyUser = await fetch(base + 'gateway/busy', {
+    headers: { ...auth, 'x-suance-user': 'someone-else' },
+  })
+  assert.equal(wrongBusyUser.status, 403)
   const localSource = await api('save/sources', {
     title: '本地资料',
     url: 'https://e.huawei.com/local-source',
