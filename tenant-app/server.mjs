@@ -132,6 +132,26 @@ if ((loginRequired || gatewayMode) && existsSync(configFile)) {
 }
 let modelProfiles = normalizeProfiles(profileOverrides)
 const definitions = computeTools({ catalog, one })
+const skillSettingsFile = join(data, 'skills-disabled.json')
+const loadDisabledSkills = () => {
+  try {
+    const raw = JSON.parse(readFileSync(skillSettingsFile, 'utf8'))
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.disabled) ? raw.disabled : []
+    return new Set(list.filter((x) => typeof x === 'string').map((x) => x.toLowerCase()))
+  } catch {
+    return new Set()
+  }
+}
+const disabledSkills = loadDisabledSkills()
+const saveDisabledSkills = () => {
+  const tmp = skillSettingsFile + '.' + randomUUID()
+  writeFileSync(tmp, JSON.stringify({ disabled: [...disabledSkills].sort() }), {
+    flag: 'wx',
+    mode: 0o600,
+  })
+  renameSync(tmp, skillSettingsFile)
+}
+const isSkillDisabled = (name) => disabledSkills.has(String(name || '').toLowerCase())
 const chat = studio({
   data,
   all,
@@ -141,6 +161,7 @@ const chat = studio({
   catalog,
   modelProfile: (model) => profileFor(modelProfiles, model),
   shared,
+  isSkillDisabled,
 })
 const h = await bootstrap(definitions, chat.runtime)
 const skillList = async () =>
@@ -153,6 +174,7 @@ const skillList = async () =>
         content: t.content,
         title: t.metadata?.title || s.name,
         version: t.metadata?.version || '本地',
+        enabled: !isSkillDisabled(s.name),
       }
     }),
   )
@@ -379,6 +401,16 @@ app.get('/api/gateway/busy', (req, res) => {
 app.post('/api/shared/refresh', async (req, res) => {
   await shared.refresh()
   res.json({ ok: true, docs: shared.current().docs.length })
+})
+app.post('/api/skills/toggle', async (req, res) => {
+  const name = String(req.body?.name || '').trim().toLowerCase()
+  const enabled = req.body?.enabled === true
+  const list = await h.ctx.skills.list()
+  check(list.some((s) => s.name === name), '技能不存在')
+  if (enabled) disabledSkills.delete(name)
+  else disabledSkills.add(name)
+  saveDisabledSkills()
+  res.json({ ok: true, name, enabled, skills: await skillList() })
 })
 app.post('/api/save/:kind', (req, res) => {
   const kind = req.params.kind,

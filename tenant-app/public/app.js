@@ -172,7 +172,8 @@ async function refresh() {
   if (!P()) product = our()[0].id
   if (!find('products', other) || product === other)
     other = state.products.find((p) => p.id !== product).id
-  if (!state.skills.some((s) => s.name === skill)) skill = state.skills[0]?.name
+  if (!state.skills.some((s) => s.name === skill && s.enabled !== false))
+    skill = state.skills.find((s) => s.enabled !== false)?.name || ''
 }
 function login() {
   studio.leave()
@@ -522,10 +523,15 @@ async function publishSharedDoc(d) {
 function editor(d = {}) {
   return studio.open({ doc: d, deal: d.deal || '' })
 }
+function skillToggle(s) {
+  const on = s.enabled !== false
+  return `<button type="button" class="skillToggle${on ? ' on' : ''}" data-action="toggleSkill" data-id="${esc(s.name)}" role="switch" aria-checked="${on}" aria-label="${on ? '停用' : '启用'}技能 ${esc(s.title)}"><span class="knob" aria-hidden="true"></span><em>${on ? '已开启' : '已停用'}</em></button>`
+}
 function skillsPage() {
+  const enabledCount = state.skills.filter((s) => s.enabled !== false).length
   return (
-    page('技能管理', '按任务加载指令，选择技能可查看原文并试用。') +
-    `<div class="cards">${state.skills.map((s) => `<section class="panel pad"><div class="line"><b class="badge c0">${icon('blocks', 24)}</b>${tag('v' + s.version, 2)}</div><h2>${esc(s.title)}</h2><p>${esc(s.description)}</p><small>${esc(s.name)}</small>${actions(btn('查看指令', 'showSkill', 'book-open', '', s.name), btn('使用', 'useSkill', 'sparkles', 'primary', s.name))}</section>`).join('')}</div><section class="panel pad"><h2>插件与升级</h2><p>编辑项目下 .dsh/skills/技能名/SKILL.md 并递增 metadata.version，刷新网页后重新读取。新增技能会出现在助手的任务列表。</p>${table([['DSH 工具', '用途'], ...state.tools])}<h3>对话工具</h3><p>${esc(state.agentTools.join(' · '))}</p></section>`
+    page('技能管理', `按任务加载指令，选择技能可查看原文并试用。已开启 ${enabledCount} / ${state.skills.length} 个技能；关闭后不会出现在技能选择、自动注入和模型 read_skill 中。`) +
+    `<div class="cards">${state.skills.map((s) => `<section class="panel pad skillCard${s.enabled === false ? ' off' : ''}"><div class="line"><b class="badge c0">${icon('blocks', 24)}</b>${tag('v' + s.version, 2)}<span class="grow"></span>${skillToggle(s)}</div><h2>${esc(s.title)}</h2><p>${esc(s.description)}</p><small>${esc(s.name)}</small>${actions(btn('查看指令', 'showSkill', 'book-open', '', s.name), s.enabled === false ? `<button type="button" class="primary" disabled>${icon('sparkles', 17)}已停用</button>` : btn('使用', 'useSkill', 'sparkles', 'primary', s.name))}</section>`).join('')}</div><section class="panel pad"><h2>插件与升级</h2><p>编辑项目下 .dsh/skills/技能名/SKILL.md 并递增 metadata.version，刷新网页后重新读取。新增技能会出现在助手的任务列表。</p>${table([['DSH 工具', '用途'], ...state.tools])}<h3>对话工具</h3><p>${esc(state.agentTools.join(' · '))}</p></section>`
   )
 }
 function settings() {
@@ -1083,8 +1089,22 @@ async function click(a, id, el) {
         true,
       )
     }
-    case 'useSkill':
+    case 'useSkill': {
+      const s = state.skills.find((x) => x.name === id)
+      if (s && s.enabled === false) return say('技能已停用，请先在技能管理中开启')
       return assist('', id)
+    }
+    case 'toggleSkill': {
+      const s = state.skills.find((x) => x.name === id)
+      if (!s) return say('技能不存在')
+      const enable = s.enabled === false
+      const r = await api('skills/toggle', { name: id, enabled: enable })
+      state.skills = r.skills || state.skills
+      if (!enable && skill === id) skill = state.skills.find((x) => x.enabled !== false)?.name || ''
+      draw()
+      say((enable ? '已开启技能：' : '已停用技能：') + s.title)
+      return
+    }
 
     case 'backup':
       return download(

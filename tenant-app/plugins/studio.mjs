@@ -146,8 +146,12 @@ export function nativePlugin(jobs, modelProfile) {
       '不确定有哪些方法时列出技能及用途，确有需要时按名称加载。技能中的方法可按当前问题取舍。',
       { name: text('技能名，留空列出当前技能及用途') },
       async (j, x) => x.name
-        ? (await j.ctx.skills.get(x.name))?.content || '未发现此技能'
-        : (await j.ctx.skills.list()).map(({ name, description }) => ({ name, description })),
+        ? j.isSkillDisabled?.(x.name)
+          ? '该技能已被用户停用'
+          : (await j.ctx.skills.get(x.name))?.content || '未发现此技能'
+        : (await j.ctx.skills.list())
+            .filter(({ name }) => !j.isSkillDisabled?.(name))
+            .map(({ name, description }) => ({ name, description })),
     ],
     [
       'write_skill',
@@ -383,7 +387,7 @@ export default { name: 'demo', inject: ['tools'], apply(ctx) { ctx.tools.registe
   }
 }
 export async function instruction(j, skill) {
-  const selected = skill ? await j.ctx.skills.get(skill) : null
+  const selected = skill && !j.isSkillDisabled?.(skill) ? await j.ctx.skills.get(skill) : null
   const matched = mentions(j.products, j.question || '').slice(0, 8)
   const memory = j.readMemory ? j.readMemory().text : ''
   const deckFormat = j.format === 'pptx' || (!j.format && j.doc?.format === 'pptx')

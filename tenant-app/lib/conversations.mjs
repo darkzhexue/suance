@@ -35,7 +35,7 @@ const message = (text) => ({
   content: [{ type: 'text', text }],
 })
 const truncated = (x, n) => String(x || '').slice(0, n)
-export function studio({ data, all, one, save, db, catalog, modelProfile, shared }) {
+export function studio({ data, all, one, save, db, catalog, modelProfile, shared, isSkillDisabled }) {
   const skillRoot = join(data, 'skills')
   const rt = nativePlugin(busy, modelProfile)
   const path = join(data, 'sessions')
@@ -361,6 +361,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       products: catalog(s),
       question: q,
       abort: new AbortController(),
+      isSkillDisabled: typeof isSkillDisabled === 'function' ? isSkillDisabled : () => false,
       async research(kind, input, run) {
         const key = kind + ':' + (kind === 'search' ? input.trim().replace(/\s+/g, ' ').toLowerCase() : input)
         if (seen.has(key))

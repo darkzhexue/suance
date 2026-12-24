@@ -238,6 +238,7 @@ export function createStudio({
     return Array.isArray(list) ? list : Object.keys(thinkingLevels)
   }
   const thinkingOption = () => thinkingLevels[thinking] || thinkingLevels.standard
+  const availableSkills = () => (get().skills || []).filter((s) => s.enabled !== false)
   const skillTitle = () => get().skills.find((x) => x.name === skill)?.title || '选择技能'
   const docType = (d) => d.format || (/汇报/.test(d.type) ? 'pptx' : 'docx')
   const fmt = (d) => new Date(d).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
@@ -284,6 +285,7 @@ export function createStudio({
     web = last?.web ?? true
     format = o.format || ''
     skill = o.skill || last?.skill || ''
+    if (skill && !availableSkills().some((s) => s.name === skill)) skill = ''
     doc = o.doc || record('docs', t?.doc) || null
     if (doc) {
       doc = { ...doc, format: docType(doc), title: doc.title || '新建文档', body: doc.body || '' }
@@ -396,7 +398,7 @@ export function createStudio({
       { name: '算策插件 · sales-studio', desc: '对话 Agent、工具注册、技能选择、流式输出与文档交付', tag: (state.agentTools || []).length + ' 个对话工具' },
       { name: '业务插件 · compute-workbench', desc: '产品配置、竞品对比、技术说明、商机与资料工具', tag: (state.tools || []).length + ' 个业务工具' },
       { name: 'DSH 内核', desc: 'Agent Loop · 原生工具注册表 · 会话持久化 · 技能加载 · 插件宿主', tag: '0.3.0-rc.3' },
-      { name: '技能库', desc: '按需加载的业务方法与研究技能', tag: (state.skills || []).length + ' 个技能' },
+      { name: '技能库', desc: '按需加载的业务方法与研究技能', tag: (state.skills || []).filter((s) => s.enabled !== false).length + ' 个已启用 / ' + (state.skills || []).length + ' 个' },
     ]
   }
   function pluginsPanel() {
@@ -773,8 +775,8 @@ export default {
     slash.hidden = !/^\/[^ \n]*$/.test(text)
     if (!slash.hidden)
       slash.innerHTML =
-        get()
-          .skills.filter((s) => ('/' + s.name + s.title).includes(text.slice(1)))
+        availableSkills()
+          .filter((s) => ('/' + s.name + s.title).includes(text.slice(1)))
           .map((s) => cmd('slash', s.title + '　/' + s.name, 'blocks', s.name, 'pick'))
           .join('') || '<small>没有匹配的技能</small>'
   }
@@ -1090,8 +1092,8 @@ export default {
     if (to === 'skills')
       return pop(
         '技能与工作流',
-        get()
-          .skills.map(
+        availableSkills()
+          .map(
             (s) =>
               `<button class="pick" data-do="chooseSkill" data-val="${esc(s.name)}">${icon('blocks')}<div>${esc(s.title)}<small>${esc(s.description)}</small></div></button>`,
           )
