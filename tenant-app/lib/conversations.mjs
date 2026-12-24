@@ -295,6 +295,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       status: '正在准备',
       tokens: { input: 0, output: 0, cached: 0, reasoning: 0 },
       billing: null,
+      compactions: [],
     }
     const fallback =
       !t.resumable && t.messages.length
@@ -621,7 +622,35 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     persist()
     async function drive() {
       let handle
+      let offCompaction = null
+      const compactSaved = new Map()
       try {
+        if (typeof h.ctx.on === 'function') {
+          offCompaction = h.ctx.on('session/event', (session, event) => {
+            if (!session || session.id !== t.id || !event) return
+            if (event.type === 'compaction/start') {
+              j.status('正在压缩上下文…')
+            } else if (event.type === 'compaction/summary') {
+              compactSaved.set(event.data?.compactionId, Number(event.data?.shadowedTokenCount) || 0)
+            } else if (event.type === 'compaction/end') {
+              const id = event.data?.compactionId
+              const saved = compactSaved.get(id) || 0
+              compactSaved.delete(id)
+              if (event.data?.error) {
+                j.status('上下文压缩未完成，继续任务')
+                return
+              }
+              ;(bot.compactions ??= []).push({
+                id: id || randomUUID(),
+                at: at(),
+                savedTokens: saved,
+                threshold: '60%',
+              })
+              j.status('上下文已自动压缩')
+              show()
+            }
+          })
+        }
         const policy = await instruction(j, user.skill)
         const setup = (ctx, agent) => {
           ctx.systemPrompt.section({
@@ -665,6 +694,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
             ? e.message
             : '会话执行中断。可重试或从这条消息创建分支。'
       } finally {
+        try { offCompaction?.() } catch {}
         if (handle) await handle.dispose().catch(() => {})
         bot.stopped = !!j.cancelled
         bot.status = ''

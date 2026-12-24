@@ -641,6 +641,14 @@ export default {
       return `<section class="userBubble" data-mid="${m.id}">${(m.files || []).map((f) => `<small>${icon('paperclip', 14)} ${esc(f.name)}</small>`).join('')}<div>${esc(m.text)}</div><div class="msgActs">${ic('copy', 'copy', '复制', m.id)}${ic('revise', 'pencil-line', '编辑并新建分支', m.id)}</div></section>`
     return `<section class="answer" data-mid="${m.id}"><div class="byline">${logo(23)}算策 <small>${esc(m.model)}</small></div>${answer(m, i)}</section>`
   }
+  function compactionHTML(m) {
+    return (m.compactions || [])
+      .map((c) => {
+        const saved = Number(c.savedTokens) || 0
+        return `<details class="compactRow"><summary><span class="compactLead">${icon('archive-restore', 15)}<span>上下文已自动压缩</span></span><span class="compactMeta">${saved ? '释放约 ' + formatM(saved) + ' tokens' : '已摘要较早历史'}</span><span class="chev">${icon('chevron-down', 14)}</span></summary><div class="compactBody">上下文达到 ${esc(c.threshold || '60%')} 阈值后，较早的对话已自动压缩为检查点，近期对话和工具调用保持完整；压缩请求产生的 token 与费用已计入本次账单。</div></details>`
+      })
+      .join('')
+  }
   function answer(m, i) {
     const active = thread.running && i === thread.messages.length - 1
     const input = m.tokens?.input || 0,
@@ -663,6 +671,7 @@ export default {
     const p = m.proposal
     return (
       (m.plan ? `<div class="planBox">${esc(m.plan)}</div>` : '') +
+      compactionHTML(m) +
       thoughts +
       steps +
       (m.extensions || []).map((d) =>

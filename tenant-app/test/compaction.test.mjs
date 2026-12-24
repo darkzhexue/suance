@@ -143,6 +143,8 @@ test('上下文达到阈值自动压缩，摘要请求计入账单，不污染�
   assert.ok(compactions.length >= 1, 'should issue a compaction summary request')
   assert.ok(answer.billing, 'billing should be recorded')
   assert.ok(answer.billing.compactionRequests >= 1)
+  assert.ok(Array.isArray(answer.compactions) && answer.compactions.length >= 1)
+  assert.ok(answer.compactions[0].savedTokens > 0)
   assert.equal(answer.billing.requests, lastRequests.length)
   assert.equal(answer.tokens.input, normalRequests * 1000 + compactions.length * 16000)
   assert.equal(answer.tokens.output, normalRequests * 20 + compactions.length * 40)
