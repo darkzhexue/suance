@@ -97,6 +97,7 @@ const modes = {
   fast: ['快速回答', '优先简洁直答，必要时仍可用工具', 'zap'],
   deep: ['深入研究', '深入分析，多来源复核', 'brain'],
   plan: ['先做计划', '先拆解工作，确认后再执行', 'list-checks'],
+  ultra: ['Ultra', '长程任务：不限模型步数、工具调用与联网检索次数，自动压缩上下文，适合多阶段复杂任务', 'infinity'],
 }
 const thinkingLevels = {
   off: ['关闭', '关闭模型思考，工具仍可按需调用', 'zap'],
@@ -277,7 +278,7 @@ export function createStudio({
     if (t?.id) lastChat = t.id
     const last = t?.messages.findLast((x) => x.role === 'user')
     mode = last?.mode || 'agent'
-    thinking = last?.thinking || (mode === 'fast' ? 'off' : mode === 'deep' ? 'high' : 'standard')
+    thinking = last?.thinking || (mode === 'fast' ? 'off' : mode === 'deep' ? 'high' : mode === 'ultra' ? 'max' : 'standard')
     web = last?.web ?? true
     format = o.format || ''
     skill = o.skill || last?.skill || ''
@@ -524,8 +525,8 @@ export default {
     return `<div class="fileMock ${ext}"><div class="sheetHeader">${esc(title)}</div>${ext === 'pptx' ? '<div class="wedge"><i></i><i></i><i></i></div><hr><hr>' : ext === 'docx' ? '<hr><hr><hr><div class="mockChart"><b></b><b></b><b></b><b></b><b></b></div>' : '<div class="mockGrid"></div>'}</div><b class="officeMark">${mark}</b><small>${ext.toUpperCase()}</small>`
   }
   function composer() {
-    return `<div id="compose"><div id="chips"></div><textarea id="prompt" rows="2" placeholder="输入需求，@ 引用产品，/ 选择技能" aria-label="发送消息"></textarea>
-   <div class="composeRow">${ic('add', 'plus', '上传文件或关联资料')}${cmd('mode', modes[mode][0], modes[mode][2], '', 'modePick')}${cmd('thinking', thinkingLevels[thinking][0], thinkingLevels[thinking][2], '', 'modePick thinkingPick')}${cmd('web', '联网', 'globe', '', 'webPick' + (web ? ' has' : ''))}${ic('skills', 'blocks', '选择技能')}<span class="spacer"></span>${ic('expand', 'maximize-2', '展开输入框')}<div id="sendButtons"></div></div>
+    return `<div id="compose">${mode === 'ultra' ? `<div class="ultraBanner"><span class="ultraBadge">${icon('infinity', 14)}ULTRA</span><div><strong>Ultra 长程模式</strong><small>不限模型步数、工具调用与联网检索次数 · 60% 自动压缩上下文 · 适合多阶段研究与交付</small></div></div>` : ''}<div id="chips"></div><textarea id="prompt" rows="2" placeholder="输入需求，@ 引用产品，/ 选择技能" aria-label="发送消息"></textarea>
+   <div class="composeRow">${ic('add', 'plus', '上传文件或关联资料')}${cmd('mode', modes[mode][0], modes[mode][2], '', 'modePick' + (mode === 'ultra' ? ' ultraMode' : ''))}${cmd('thinking', thinkingLevels[thinking][0], thinkingLevels[thinking][2], '', 'modePick thinkingPick')}${cmd('web', '联网', 'globe', '', 'webPick' + (web ? ' has' : ''))}${ic('skills', 'blocks', '选择技能')}<span class="spacer"></span>${ic('expand', 'maximize-2', '展开输入框')}<div id="sendButtons"></div></div>
    <div id="slash" hidden></div><input id="files" type="file" hidden multiple accept=".pdf,.docx,.xlsx,.pptx,.md,.txt,.csv,.tsv,.json"></div>`
   }
   function draw({
@@ -549,7 +550,7 @@ export default {
      ${
        welcome
          ? `<div class="welcome"><div class="greetMark">${logo(48)}</div><h1>今天想推进什么工作？</h1>${composer()}<div class="sceneRow">${scenarios.map(([title, i], n) => cmd('scene', title, i, n, 'scene')).join('')}</div><div id="suggestions">${suggestions()}</div></div>`
-         : `<div class="flow" id="flow">${thread ? thread.messages.map(messageHTML).join('') : '<div class="canvasHey">' + logo(36) + '<h2>一起完善这份文档</h2><p>可以选中右侧原文，告诉我保留什么、修改什么。</p>' + cmd('prefill', '检查事实与引用', 'scan-text', '检查当前稿件的结论、数据、引用和缺失条件。请先列出具体问题，不要直接改稿。') + cmd('prefill', '改成客户版', 'pencil-line', '保留已核实的事实和证据，去掉内部策略、价格底线和个人信息，另存为客户版。') + '</div>'}</div>`
+         : `<div class="flow" id="flow">${thread ? thread.messages.map(messageHTML).join('') + threadBillHTML(thread) : '<div class="canvasHey">' + logo(36) + '<h2>一起完善这份文档</h2><p>可以选中右侧原文，告诉我保留什么、修改什么。</p>' + cmd('prefill', '检查事实与引用', 'scan-text', '检查当前稿件的结论、数据、引用和缺失条件。请先列出具体问题，不要直接改稿。') + cmd('prefill', '改成客户版', 'pencil-line', '保留已核实的事实和证据，去掉内部策略、价格底线和个人信息，另存为客户版。') + '</div>'}</div>`
      }</div>
      ${!welcome ? `<div class="bottomCompose">${composer()}</div>` : ''}
      <div class="footnote">${get().model ? '使用 DeepSeek Harness · 重要参数与商务承诺请核对原文' : '尚未配置模型 · 可先使用产品工具和画布'}</div></div>
@@ -606,6 +607,35 @@ export default {
           ? '希望我怎么修改这份文稿？'
           : '输入需求，@ 引用产品，/ 选择技能'
   }
+  function formatM(n) {
+    const v = (Number(n) || 0) / 1e6
+    if (!v) return '0M'
+    return (v >= 100 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3)) + 'M'
+  }
+  function formatCNY(n) {
+    const v = Number(n)
+    if (!Number.isFinite(v)) return '—'
+    return v < 0.01 ? v.toFixed(4) : v.toFixed(2)
+  }
+  function billHTML(m) {
+    const b = m?.billing
+    if (!b || !b.totalTokens) return ''
+    const cost = b.priced && b.costCNY != null ? '¥' + formatCNY(b.costCNY) : '未配置官方单价'
+    const compaction = b.compactionRequests > 0 ? ` · 压缩 ${b.compactionRequests} 次` : ''
+    const period = b.peakRequests && b.offpeakRequests ? '含高峰/空闲时段' : b.peakRequests ? '高峰时段' : b.offpeakRequests ? '空闲时段' : ''
+    return `<details class="billRow"><summary><span class="billLead">${icon('receipt-text', 15)}<span>本次账单</span></span><span class="billSummary">${formatM(b.totalTokens)} tokens · ${cost}${b.compactionRequests ? ' · 压缩' + b.compactionRequests + '次' : ''}</span><span class="chev">${icon('chevron-down', 14)}</span></summary><div class="billBody"><div class="billGrid"><div><small>总 tokens</small><b>${formatM(b.totalTokens)}</b><span>${Number(b.totalTokens).toLocaleString()} tokens</span></div><div><small>估算费用</small><b>${cost}</b><span>官方标价${period ? ' · ' + period : ''}</span></div><div><small>输入</small><b>${formatM(b.inputTokens)}</b><span>缓存命中 ${formatM(b.cacheHitTokens)} / 未命中 ${formatM(b.cacheMissTokens)}</span></div><div><small>输出</small><b>${formatM(b.outputTokens)}</b><span>${b.reasoningTokens ? '其中推理 ' + formatM(b.reasoningTokens) : '含推理 tokens'}</span></div></div><p class="billNote">${b.requests || 0} 次请求${compaction} · 按 DeepSeek 官方价目（${esc(b.pricingVersion || '')}）估算，以官方账单为准。</p></div></details>`
+  }
+  function threadBillHTML(t) {
+    if (!t || t.running) return ''
+    const bills = (t.messages || []).filter((m) => m?.role === 'assistant' && m.billing?.totalTokens)
+    if (!bills.length) return ''
+    const sum = (key) => bills.reduce((a, m) => a + (Number(m.billing[key]) || 0), 0)
+    const priced = bills.filter((m) => m.billing.priced && m.billing.costCNY != null)
+    const cost = priced.length ? '¥' + formatCNY(priced.reduce((a, m) => a + Number(m.billing.costCNY || 0), 0)) : '未配置官方单价'
+    const total = sum('totalTokens'), input = sum('inputTokens'), output = sum('outputTokens'), cached = sum('cacheHitTokens')
+    const requests = sum('requests'), compactions = sum('compactionRequests')
+    return `<details class="billRow threadBill"><summary><span class="billLead">${icon('wallet', 15)}<span>本对话累计</span></span><span class="billSummary">${formatM(total)} tokens · ${cost}</span><span class="chev">${icon('chevron-down', 14)}</span></summary><div class="billBody"><div class="billGrid"><div><small>总 tokens</small><b>${formatM(total)}</b><span>${Number(total).toLocaleString()} tokens</span></div><div><small>估算费用</small><b>${cost}</b><span>官方标价估算</span></div><div><small>输入</small><b>${formatM(input)}</b><span>缓存命中 ${formatM(cached)}</span></div><div><small>输出</small><b>${formatM(output)}</b><span>${requests} 次请求${compactions ? ' · 压缩 ' + compactions + ' 次' : ''}</span></div></div><p class="billNote">累计本对话全部已计费请求；上下文自动压缩产生的请求也已计入。</p></div></details>`
+  }
   function messageHTML(m, i) {
     if (m.role === 'user')
       return `<section class="userBubble" data-mid="${m.id}">${(m.files || []).map((f) => `<small>${icon('paperclip', 14)} ${esc(f.name)}</small>`).join('')}<div>${esc(m.text)}</div><div class="msgActs">${ic('copy', 'copy', '复制', m.id)}${ic('revise', 'pencil-line', '编辑并新建分支', m.id)}</div></section>`
@@ -617,7 +647,7 @@ export default {
       output = m.tokens?.output || 0,
       cached = m.tokens?.cached || 0,
       reasoningTokens = m.tokens?.reasoning || 0
-    const acts = `<div class="msgActs">${ic('copy', 'copy', '复制回答', m.id)}${ic('retry', 'refresh-cw', '重新生成分支', m.id)}${ic('turnDoc', 'file-pen-line', '将回答放入画布', m.id)}${ic('more', 'arrow-right', '继续回答', m.id)}<small title="统计各次模型请求，输入包含历史上下文；缓存命中仍计入输入，并非全部按未缓存价格计费">${m.calls || 0} 次请求 · 输入 ${input.toLocaleString()} · 缓存 ${cached.toLocaleString()} · 输出 ${output.toLocaleString()}${reasoningTokens ? '（其中推理 ' + reasoningTokens.toLocaleString() + '）' : ''}</small></div>`
+    const acts = `<div class="msgActs">${ic('copy', 'copy', '复制回答', m.id)}${ic('retry', 'refresh-cw', '重新生成分支', m.id)}${ic('turnDoc', 'file-pen-line', '将回答放入画布', m.id)}${ic('more', 'arrow-right', '继续回答', m.id)}${input || output ? `<small title="统计各次模型请求，输入包含历史上下文；缓存命中仍计入输入，并非全部按未缓存价格计费">${m.calls || 0} 次请求 · 输入 ${input.toLocaleString()} · 缓存 ${cached.toLocaleString()} · 输出 ${output.toLocaleString()}${reasoningTokens ? '（其中推理 ' + reasoningTokens.toLocaleString() + '）' : ''}</small>` : ''}</div>`
     const thoughts = (m.reasonings || [])
       .map((r) => {
         const text = reasoningText(r.text)
@@ -669,7 +699,7 @@ export default {
       (!active && m.tokens?.lastInput >= 40000 ? '<small class="runState">最近一次请求的上下文已很长。换话题时建议新建对话，减少重复携带的资料。</small>' : '') +
       (active
         ? `<div class="runState"><i></i> ${esc(m.status || '正在处理')}</div>`
-        : (m.stopped ? '<small>已停止生成</small>' : '') + acts)
+        : (m.stopped ? '<small>已停止生成</small>' : '') + acts + billHTML(m))
     )
   }
 
@@ -973,7 +1003,7 @@ export default {
         Object.entries(modes)
           .map(
             ([id, [title, desc, i]]) =>
-              `<button class="pick" data-do="chooseMode" data-val="${id}">${icon(i)}<div>${title}<small>${desc}</small></div>${mode === id ? icon('check') : ''}</button>`,
+              `<button class="pick${id === 'ultra' ? ' ultraPick' : ''}" data-do="chooseMode" data-val="${id}">${icon(i)}<div>${title}${id === 'ultra' ? ' <span class="ultraTag">LONG-HORIZON</span>' : ''}<small>${desc}</small></div>${mode === id ? icon('check') : ''}</button>`,
           )
           .join('') +
           `<p class="hint">当前模型　${esc(get().model || '未配置')}　${btn('配置模型', 'provider', 'settings', 'textbtn')}</p>`,
@@ -1400,8 +1430,10 @@ export default {
         break
       case 'chooseMode':
         mode = id
-        thinking = mode === 'fast' ? 'off' : mode === 'deep' ? 'high' : 'standard'
-        break
+        thinking = mode === 'fast' ? 'off' : mode === 'deep' ? 'high' : mode === 'ultra' ? 'max' : 'standard'
+        close()
+        draw({ keepMenu: true })
+        return
       case 'chooseThinking': {
         const allowed = acceptedThinking()
         thinking =

@@ -11,6 +11,7 @@ import { attachment } from './attachments.mjs'
 import { renderFile, storyboard } from './publish.mjs'
 import { SHARED_READONLY, isSharedId } from './shared.mjs'
 import { createSearchGuard, SEARCH_TOOLS } from './search-guard.mjs'
+import { addUsageToBilling, billingFromTokens } from './billing.mjs'
 
 const busy = new Map(),
   notifications = new EventEmitter()
@@ -166,6 +167,17 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       throw e
     }
   }
+  const hydrateBilling = (t) => {
+    for (const m of t?.messages || []) {
+      if (m?.role !== 'assistant' || !m.tokens || m.billing) continue
+      m.billing = billingFromTokens(
+        m.model,
+        { ...m.tokens, calls: m.calls ?? m.tokens.calls },
+        m.finished || m.created || new Date(),
+      )
+    }
+    return t
+  }
   const load = (s, id) => {
     check(uuid(id), '无效的会话')
     const t = one(s, 'conversations', id)
@@ -173,9 +185,9 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     if (t.running && !busy.has(id)) {
       t.running = false
       t.messages.at(-1).error = '上次运行已中断，可以接着问。'
-      return hydrateReasonings(save(s, 'conversations', t, id))
+      return hydrateBilling(hydrateReasonings(save(s, 'conversations', t, id)))
     }
-    return hydrateReasonings(t)
+    return hydrateBilling(hydrateReasonings(t))
   }
   const current = (s, id) => (busy.get(id)?.space === s ? busy.get(id).t : load(s, id))
   const formatOf = (q) =>
@@ -241,12 +253,14 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       check(false, '为防止不同客户的上下文混用，请新建对话关联其他商机。')
     t.deal = dealId
     t.doc = b.branch ? '' : docId
-    const mode = ['fast', 'plan', 'deep', 'agent'].includes(b.mode) ? b.mode : 'agent'
+    const mode = ['fast', 'plan', 'deep', 'agent', 'ultra'].includes(b.mode) ? b.mode : 'agent'
     const thinking = ['off', 'low', 'standard', 'high', 'max'].includes(b.thinking)
       ? b.thinking
-      : mode === 'deep'
-        ? 'high'
-        : 'standard'
+      : mode === 'ultra'
+        ? 'max'
+        : mode === 'deep'
+          ? 'high'
+          : 'standard'
     const web = b.web !== false
     const format =
       mode === 'plan'
@@ -280,6 +294,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       created: at(),
       status: '正在准备',
       tokens: { input: 0, output: 0, cached: 0, reasoning: 0 },
+      billing: null,
     }
     const fallback =
       !t.resumable && t.messages.length
@@ -310,9 +325,10 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     let lastFlush = 0
     const seen = new Set()
     let searchBlocked = false
+    const unlimited = mode === 'ultra'
     const searchGuard = createSearchGuard({
-      maxCalls: Number(process.env.SEARCH_MAX_CALLS) || 30,
-      maxRounds: Number(process.env.SEARCH_MAX_ROUNDS) || 8,
+      maxCalls: unlimited ? Number.MAX_SAFE_INTEGER : Number(process.env.SEARCH_MAX_CALLS) || 30,
+      maxRounds: unlimited ? Number.MAX_SAFE_INTEGER : Number(process.env.SEARCH_MAX_ROUNDS) || 8,
     })
     const stepLimit = Number(process.env.AGENT_STEP_LIMIT || 20)
     const persist = () => {
@@ -369,6 +385,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       },
       toolBlocked(name) {
         if (!SEARCH_TOOLS.includes(name)) return false
+        if (this.mode === 'ultra') return false
         if (searchGuard.locked) return true
         return Number.isFinite(stepLimit) && stepLimit > 1 && this.calls >= stepLimit - 1
       },
@@ -479,13 +496,16 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
         bot.plan = steps
         show()
       },
-      usage(u) {
+      usage(u, meta = {}) {
         bot.calls = j.calls
         bot.tokens.input += u.inputTokens
         bot.tokens.output += u.outputTokens
         bot.tokens.cached += u.cacheReadTokens
         bot.tokens.reasoning = (bot.tokens.reasoning || 0) + (u.reasoningTokens || 0)
         bot.tokens.lastInput = u.inputTokens
+        bot.billing = addUsageToBilling(bot.model, bot.billing, u, meta.at instanceof Date ? meta.at : new Date(), {
+          compaction: Boolean(meta.compaction),
+        })
         show()
       },
       start(name, title, x) {

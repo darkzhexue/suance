@@ -103,7 +103,7 @@ test('idle stop: stops after idle timeout, wakes on page/login with starting pro
   assert.equal(isRunning(), true);
 
   // After 1s idle + 1s scan, the container should be stopped without deleting data.
-  await waitFor(() => !isRunning());
+  await waitFor(() => !isRunning() && gw.store.getSetting('tenant_running:alice') === '0');
   assert.equal(gw.store.getUser('alice').status, 'approved');
   assert.ok(gw.store.listAudit(30).some((e) => e.action === 'idle-stop' && e.target === 'alice'));
 
@@ -120,7 +120,7 @@ test('idle stop: stops after idle timeout, wakes on page/login with starting pro
   assert.equal(r.status, 200);
 
   // API request while stopped returns JSON 503 starting:true.
-  await waitFor(() => !isRunning());
+  await waitFor(() => !isRunning() && gw.store.getSetting('tenant_running:alice') === '0');
   r = await request(port, { host: 'portal.test', path: '/huawei/api/state', headers: { cookie, accept: 'application/json' } });
   assert.equal(r.status, 503, r.body);
   assert.equal(r.json().starting, true);
@@ -129,7 +129,7 @@ test('idle stop: stops after idle timeout, wakes on page/login with starting pro
   await waitFor(() => isRunning());
 
   // Login while stopped returns starting:true and workspace-status reports readiness.
-  await waitFor(() => !isRunning());
+  await waitFor(() => !isRunning() && gw.store.getSetting('tenant_running:alice') === '0');
   r = await portalPost(port, '/huawei/api/login', { name: 'alice', password: 'alicepass' }, { host: 'portal.test', origin });
   assert.equal(r.status, 200, r.body);
   assert.equal(r.json().starting, true);
@@ -178,6 +178,9 @@ test('idle stop: busy tenant is not stopped until work finishes', { timeout: 250
 
   // Once work finishes, next idle scan stops it.
   tenant.state.busy = false;
-  await waitFor(() => !isRunning(), 8000);
+  await waitFor(
+    () => !isRunning() && gw.store.listAudit(50).some((e) => e.action === 'idle-stop' && e.target === 'bob'),
+    8000,
+  );
   assert.ok(gw.store.listAudit(50).some((e) => e.action === 'idle-stop' && e.target === 'bob'));
 });

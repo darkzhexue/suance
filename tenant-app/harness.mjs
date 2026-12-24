@@ -11,6 +11,9 @@ import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as Native from '@deepseek-ai/dsh-tool-registry-native'
 import Skills from '@deepseek-ai/dsh-skill'
 import * as Filesystem from '@deepseek-ai/dsh-skill-filesystem'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import CompactionBasic from '@deepseek-ai/dsh-compaction-basic'
+import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createPluginHost } from './lib/plugin-host.mjs'
@@ -40,6 +43,29 @@ export function businessPlugin(definitions) {
     },
   }
 }
+function numEnv(name, fallback) {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : fallback
+}
+
+function compactionConfig() {
+  const thresholdRatio = numEnv('COMPACTION_THRESHOLD_RATIO', 0.6)
+  const headroomTokens = Math.max(0, Math.floor(numEnv('COMPACTION_HEADROOM_TOKENS', 0)))
+  const maxTokens = Math.max(1, Math.floor(numEnv('COMPACTION_MAX_TOKENS', 65536)))
+  const retainRatio = numEnv('COMPACTION_RETAIN_RATIO', 0.16)
+  return {
+    thresholdRatio,
+    headroomTokens,
+    maxTokens,
+    retainRatio,
+    compactionRetries: Math.max(0, Math.floor(numEnv('COMPACTION_RETRIES', 1))),
+    maxOverflowRetries: Math.max(0, Math.floor(numEnv('COMPACTION_OVERFLOW_RETRIES', 1))),
+    auto: process.env.COMPACTION_AUTO !== '0',
+  }
+}
+
 export async function bootstrap(definitions, runtime) {
   const ctx = new Context()
   const roots = runtime ? [ctx.plugin(Jsonl, { root: runtime.path })] : []
@@ -54,6 +80,7 @@ export async function bootstrap(definitions, runtime) {
     Llm,
     Agents,
     AgentLoop,
+    TokenMeter,
   ])
     roots.push(ctx.plugin(component))
   roots.push(
@@ -68,6 +95,14 @@ export async function bootstrap(definitions, runtime) {
   )
   roots.push(ctx.plugin(businessPlugin(definitions)))
   if (runtime) roots.push(ctx.plugin(runtime.plugin))
+  roots.push(
+    ctx.plugin(ToolResultPruner, {
+      thresholdChars: 8192,
+      headChars: 4096,
+      tailChars: 1024,
+    }),
+  )
+  roots.push(ctx.plugin(CompactionBasic, compactionConfig()))
   await new Promise((r) => setImmediate(r))
   const plugins = runtime?.pluginDir ? createPluginHost({ ctx, dir: runtime.pluginDir }) : null
   if (plugins) await plugins.loadAll()

@@ -87,24 +87,29 @@ export class SalesAdapter extends LlmAdapter {
   async *stream(o) {
     const j = this.jobs.get(o.sessionId)
     if (!j) throw Error('会话已关闭')
+    const compaction = o.purpose === 'compaction'
     try {
       yield* this.run(o, j)
     } catch (e) {
-      if (!j.cancelled) j.fail(j.failure || '模型连接中断，请检查网络或重试。')
+      if (!j.cancelled && !compaction) j.fail(j.failure || '模型连接中断，请检查网络或重试。')
       throw e
     }
   }
   async *run(o, j) {
-    if (++j.calls > Number(process.env.AGENT_STEP_LIMIT || 20)) {
-      j.failure = '本轮已完成多次工具调用，进度已保存。发送“继续”可接着做。'
-      throw Error(j.failure)
+    const compaction = o.purpose === 'compaction'
+    if (!compaction) {
+      j.calls += 1
+      if (j.mode !== 'ultra' && j.calls > Number(process.env.AGENT_STEP_LIMIT || 20)) {
+        j.failure = '本轮已完成多次工具调用，进度已保存。发送“继续”可接着做。'
+        throw Error(j.failure)
+      }
     }
     const base = new URL(process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
     if (base.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(base.hostname))
       throw Error('HTTPS required')
     const profile = this.profile(j.model)
     const body = {
-      ...thinkingParams(base, j.thinking, process.env.DEEPSEEK_GATEWAY_THINKING, profile),
+      ...thinkingParams(base, compaction ? 'off' : j.thinking, process.env.DEEPSEEK_GATEWAY_THINKING, profile),
       model: j.model,
       stream: true,
       stream_options: { include_usage: true },
@@ -125,7 +130,8 @@ export class SalesAdapter extends LlmAdapter {
       carryReasoning: !!body.tools &&
         (base.origin === 'https://api.deepseek.com' || process.env.DEEPSEEK_GATEWAY_THINKING === 'deepseek'),
     })
-    if (j.calls === 1) j.status('正在阅读上下文')
+    if (!compaction && j.calls === 1) j.status('正在阅读上下文')
+    const requestedAt = new Date()
     const controller = new AbortController()
     const timeout = () => controller.abort()
     let keep = setTimeout(timeout, 120000)
@@ -142,7 +148,7 @@ export class SalesAdapter extends LlmAdapter {
       })
       if (!response.ok) {
         const message = await response.text()
-        j.failure =
+        const failure =
           {
             401: '模型服务拒绝了密钥，请在系统设置里更新。',
             402: '模型账户余额不足。',
@@ -151,7 +157,8 @@ export class SalesAdapter extends LlmAdapter {
           (/context.length|context.window/i.test(message)
             ? '对话超出模型上下文，请用“新建分支”保留近期内容。'
             : '模型请求失败（HTTP ' + response.status + '），请检查模型 ID 与接口设置。')
-        throw Error(j.failure)
+        if (!compaction) j.failure = failure
+        throw Error(failure)
       }
       let finish = null,
         idx = 0,
@@ -172,7 +179,7 @@ export class SalesAdapter extends LlmAdapter {
           ['text', d.content],
         ]) {
           if (!txt || typeof txt !== 'string') continue
-          if (type === 'reasoning') {
+          if (type === 'reasoning' && !compaction) {
             if (!thinking) {
               j.status('正在分析需求')
               thinking = true
@@ -189,7 +196,7 @@ export class SalesAdapter extends LlmAdapter {
           }
           open.text += txt
           if (type === 'text') {
-            j.text(txt)
+            if (!compaction) j.text(txt)
             seen = true
           }
           yield { type: type + '-delta', index: idx, text: txt }
@@ -204,10 +211,11 @@ export class SalesAdapter extends LlmAdapter {
         }
       }
       if (open) yield { type: 'block-end', index: idx++, block: open }
-      if (thinking) j.reasoningDone?.(j.calls)
+      if (thinking && !compaction) j.reasoningDone?.(j.calls)
       if (!finish || (!seen && !calls.size)) {
-        j.failure = '未收到完整回答。已保留可见内容，可以重试或接着问。'
-        throw Error(j.failure)
+        const failure = '未收到完整回答。已保留可见内容，可以重试或接着问。'
+        if (!compaction) j.failure = failure
+        throw Error(failure)
       }
       for (const c of calls.values()) {
         c.id ||= randomUUID()
@@ -229,10 +237,10 @@ export class SalesAdapter extends LlmAdapter {
           cacheReadTokens: usage.prompt_cache_hit_tokens || 0,
           reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
         }
-        j.usage(u)
+        j.usage(u, { compaction, at: requestedAt })
         yield { type: 'usage', usage: u }
       }
-      if (finish === 'length') j.truncated = true
+      if (finish === 'length' && !compaction) j.truncated = true
       yield {
         type: 'finish',
         reason: { kind: finish === 'length' ? 'max-tokens' : calls.size ? 'tool-calls' : 'stop' },

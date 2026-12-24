@@ -214,6 +214,10 @@ test('本轮提示允许按需联网检索，并要求证据足够后收敛', as
   assert.doesNotMatch(text, /不预先限定检索次数|按需使用 web_search/)
   text = await instruction({ ...base, allowed: new Set(['open_source']) }, '')
   assert.doesNotMatch(text, /按需使用 web_search|不预先限定检索次数/)
+  text = await instruction({ ...base, mode: 'ultra', thinking: 'max' }, '')
+  assert.match(text, /Ultra 长程模式/)
+  assert.match(text, /不设上限/)
+  assert.match(text, /上下文自动压缩/)
 })
 
 test('检索安全上限 · 按轮次与总调用收敛，重复请求不占额度', () => {

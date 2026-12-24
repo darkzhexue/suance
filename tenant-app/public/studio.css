@@ -2159,3 +2159,128 @@ summary {
     grid-template-columns: 1fr;
   }
 }
+
+/* Billing strip */
+.billRow {
+  margin: 10px 0 2px;
+  border: 1px solid #e3ebe7;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfdfc, #f5f9f7);
+  font-size: 12px;
+  color: #53645c;
+  overflow: hidden;
+}
+.billRow summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.billRow summary::-webkit-details-marker { display: none; }
+.billLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: #1f4e40;
+  white-space: nowrap;
+}
+.billSummary {
+  margin-left: auto;
+  font: 600 12px/1.2 "SFMono-Regular", Consolas, monospace;
+  color: #1c6c57;
+  background: #e9f4ef;
+  border: 1px solid #d2e7df;
+  padding: 4px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.billRow .chev { display: inline-flex; transition: transform .18s; color: #8a9992; }
+.billRow[open] .chev { transform: rotate(180deg); }
+.billBody { padding: 2px 12px 11px; border-top: 1px solid #edf2ef; }
+.billGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+}
+.billGrid > div {
+  background: #fff;
+  border: 1px solid #e8efeb;
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.billGrid small { color: #87958f; font-size: 10.5px; }
+.billGrid b { font: 600 14px/1.25 "SFMono-Regular", Consolas, monospace; color: #1d3e34; letter-spacing: -.01em; }
+.billGrid span { color: #7a8982; font-size: 10.5px; overflow-wrap: anywhere; }
+.billNote { margin: 9px 2px 0; color: #87958e; font-size: 11px; line-height: 1.6; }
+.threadBill { margin-top: 18px; background: linear-gradient(135deg, #f8fbfa, #eef7f3); border-color: #cfe5dc; }
+.threadBill .billSummary { color: #0f5e4b; }
+
+/* Ultra mode */
+.ultraBanner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(111, 92, 255, .32);
+  background: linear-gradient(110deg, rgba(99, 102, 241, .10), rgba(168, 85, 247, .10) 45%, rgba(20, 184, 166, .12));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6);
+}
+.ultraBanner .ultraBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font: 700 11px/1 "SFMono-Regular", Consolas, monospace;
+  letter-spacing: .08em;
+  color: #fff;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #0d9488);
+  box-shadow: 0 4px 12px rgba(99, 102, 241, .35);
+}
+.ultraBanner strong { display: block; font-size: 12.5px; color: #312e81; letter-spacing: .01em; }
+.ultraBanner small { display: block; margin-top: 2px; color: #5b607c; font-size: 11px; line-height: 1.45; }
+.composeRow button.ultraMode {
+  color: #fff !important;
+  border-color: transparent !important;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed 58%, #0d9488) !important;
+  box-shadow: 0 4px 14px rgba(99, 102, 241, .35);
+  font-weight: 700;
+}
+.composeRow button.ultraMode:hover { filter: brightness(1.06); }
+button.pick.ultraPick {
+  border: 1px solid rgba(111, 92, 255, .38);
+  background: linear-gradient(110deg, rgba(99, 102, 241, .08), rgba(168, 85, 247, .08) 50%, rgba(20, 184, 166, .08));
+}
+button.pick.ultraPick > svg:first-child { color: #5b4bdb; }
+.ultraTag {
+  display: inline-block;
+  margin-left: 5px;
+  vertical-align: 1px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff;
+  font: 700 8.5px/1.2 "SFMono-Regular", Consolas, monospace;
+  letter-spacing: .08em;
+}
+.ultraTag + small { margin-top: 3px; }
+@media (max-width: 760px) {
+  .billGrid { grid-template-columns: 1fr 1fr; }
+  .billSummary { font-size: 11px; }
+}
+@media (max-width: 640px) {
+  .ultraBanner { align-items: flex-start; }
+  .ultraBanner small { font-size: 10.5px; }
+}
