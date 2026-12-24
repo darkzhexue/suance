@@ -56,7 +56,9 @@
 | `COOKIE_SECURE` | `1` | `1/true` 输出 `Secure`；`0` 关闭 |
 | `SHARED_LIBRARY_URL` | `http://127.0.0.1:4101` | 透传给租户容器 |
 | `SHARED_DOCS_URL` | `http://127.0.0.1:4102` | 透传给租户容器 |
-| `SHARED_SERVICE_TOKEN` | 空 | 透传给租户容器；错误信息中自动脱敏 |
+| `SHARED_SERVICE_TOKEN` | 空 | 透传给租户容器；用于读取共享服务与网关管理列表；错误信息中自动脱敏 |
+| `SHARED_ADMIN_TOKEN` | 空 | 共享文档库管理令牌（仅网关使用，**不要传给租户容器**）；用于发布/删除共享文档 |
+| `SHARED_DOCS_ADMIN_URL` | `http://127.0.0.1:4102` | 网关宿主机访问 `docs-service` 的地址（用于管理接口与后台列表） |
 | `TENANT_UID` / `TENANT_GID` | `1000` / `1000` | 容器运行用户；root 运行时数据目录 chown 到该 UID/GID |
 | `DOCKER_BIN` | `docker` | docker 可执行文件；测试可指向 `.mjs` 假 docker |
 | `TENANT_MEMORY` / `TENANT_CPUS` / `TENANT_PIDS_LIMIT` | `320m` / `0.5` / `64` | 容器资源限制 |

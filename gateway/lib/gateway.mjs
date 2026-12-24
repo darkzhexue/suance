@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import fs from 'node:fs';
 import { loadConfig, REGISTRY_HOST } from './config.mjs';
@@ -53,6 +54,55 @@ function normalizeUserInput(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+/** 服务端内部 JSON 请求（共享服务/租户内部接口），带超时和响应大小限制。 */
+function requestJson(urlString, { method = 'GET', headers = {}, body, timeoutMs = 8000, maxBytes = 8 * 1024 * 1024 } = {}) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(urlString);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const client = target.protocol === 'https:' ? https : http;
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
+    const outHeaders = { ...headers };
+    if (payload) {
+      if (!Object.keys(outHeaders).some((k) => k.toLowerCase() === 'content-type')) outHeaders['Content-Type'] = 'application/json';
+      outHeaders['Content-Length'] = String(payload.length);
+    }
+    const req = client.request(
+      target,
+      { method, headers: outHeaders, timeout: timeoutMs, agent: false },
+      (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > maxBytes) {
+            req.destroy(new Error('响应过大'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = raw ? JSON.parse(raw) : null;
+          } catch {}
+          resolve({ status: res.statusCode || 0, headers: res.headers || {}, json, text: raw });
+        });
+        res.on('error', reject);
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('请求超时')));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
 export function createGateway(options = {}) {
   process.umask(0o077);
 
@@ -65,7 +115,8 @@ export function createGateway(options = {}) {
   const loginLimiter = new RateLimiter({ max: LOGIN_LIMIT, windowMs: LOGIN_WINDOW_MS });
   const registerLimiter = new RateLimiter({ max: REGISTER_LIMIT, windowMs: REGISTER_WINDOW_MS });
   const tenantHostRe = new RegExp(`^([a-z][a-z0-9-]{1,19})\\.${escapeRegex(config.baseDomain)}$`);
-  const secrets = [config.gatewayAuthSecret, config.sharedServiceToken].filter((s) => s && s.length >= 4);
+  const secrets = [config.gatewayAuthSecret, config.sharedServiceToken, config.sharedAdminToken].filter((s) => s && s.length >= 4);
+  const sharedDocsAdminBase = String(config.sharedDocsAdminUrl || '').replace(/\/+$/, '');
   const logError = typeof options.onError === 'function' ? options.onError : (err) => console.error('[gateway]', err && err.message);
 
   let started = false;
@@ -230,6 +281,128 @@ export function createGateway(options = {}) {
       host = null;
     }
     if (!host || host !== portalOriginHost) throw new HttpError(403, '跨站请求被拒绝（Origin 校验失败）');
+  }
+
+  /** 租户工作区同源 JSON 写请求校验（用于网关直连接口）。 */
+  function assertSameOriginJson(req) {
+    const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (ct !== 'application/json') throw new HttpError(415, '请求必须使用 application/json');
+    let host = null;
+    try {
+      const origin = req.headers.origin;
+      if (origin && origin !== 'null') host = new URL(origin).host.toLowerCase();
+      else if (req.headers.referer) host = new URL(req.headers.referer).host.toLowerCase();
+    } catch {
+      host = null;
+    }
+    if (!host || host !== requestHost(req)) throw new HttpError(403, '跨站请求被拒绝（Origin 校验失败）');
+  }
+
+  // ---------- shared docs ----------
+
+  async function sharedServiceJson(pathname, options = {}) {
+    if (!sharedDocsAdminBase) throw new HttpError(503, '共享文档库地址未配置');
+    if (!config.sharedAdminToken) throw new HttpError(503, '共享文档库未配置管理员令牌');
+    let result;
+    try {
+      result = await requestJson(sharedDocsAdminBase + pathname, {
+        ...options,
+        headers: {
+          Authorization: 'Bearer ' + config.sharedAdminToken,
+          ...(options.headers || {}),
+        },
+      });
+    } catch (err) {
+      throw new HttpError(502, '共享文档库暂时不可用：' + sanitize((err && err.message) || '连接失败', 120));
+    }
+    return result;
+  }
+
+  async function handleSharedPublish(req, res, user) {
+    assertSameOriginJson(req);
+    const body = await readJsonObject(req, 400 * 1024);
+    const docId = typeof body.docId === 'string' ? body.docId.trim() : '';
+    if (!/^[A-Za-z0-9._-]{1,60}$/.test(docId)) throw new HttpError(400, '文档编号无效');
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title || title.length > 300) throw new HttpError(400, '文档标题不能为空且不超过 300 字');
+    const content = typeof body.body === 'string' ? body.body : '';
+    if (!content.trim()) throw new HttpError(400, '文档正文不能为空');
+    if (content.length > 300000) throw new HttpError(400, '文档正文不能超过 300000 字符');
+    const type = typeof body.type === 'string' ? body.type.trim().slice(0, 100) || '工作稿' : '工作稿';
+    const format = typeof body.format === 'string' ? body.format.trim().slice(0, 40) || 'docx' : 'docx';
+    const sharedId = `share:${user.name}:${docId}`;
+    const result = await sharedServiceJson('/admin/docs', {
+      method: 'POST',
+      body: { id: sharedId, title, type, format, deal: '', body: content },
+    });
+    if (result.status < 200 || result.status >= 300) {
+      throw new HttpError(502, '共享文档库发布失败（HTTP ' + result.status + '）');
+    }
+    store.audit(user.name, 'share-doc', docId, 'shared=' + sharedId);
+    const doc = result.json || {};
+    return sendJson(res, 200, {
+      ok: true,
+      doc: {
+        id: sharedId,
+        title,
+        type,
+        format,
+        version: doc.version || 1,
+        updated: doc.updated || new Date().toISOString(),
+      },
+    });
+  }
+
+  async function fetchTenantDocs(user) {
+    if (!user.tenant_port) return { name: user.name, role: user.role, status: user.status, docs: [], error: '工作区尚未分配端口' };
+    try {
+      const result = await requestJson(`http://127.0.0.1:${Number(user.tenant_port)}/api/gateway/docs`, {
+        timeoutMs: 5000,
+        headers: {
+          Host: `${user.name}.${config.baseDomain}`,
+          'X-Suance-Gateway': config.gatewayAuthSecret,
+          'X-Suance-User': user.name,
+        },
+      });
+      if (result.status !== 200 || !result.json || !Array.isArray(result.json.docs)) {
+        return { name: user.name, role: user.role, status: user.status, docs: [], error: 'HTTP ' + result.status };
+      }
+      return { name: user.name, role: user.role, status: user.status, docs: result.json.docs };
+    } catch (err) {
+      return { name: user.name, role: user.role, status: user.status, docs: [], error: sanitize((err && err.message) || '无法读取', 120) };
+    }
+  }
+
+  async function handleAdminTenantDocs(req, res) {
+    const users = store.listUsers().filter((user) => user.tenant_port);
+    const results = await Promise.all(users.map(fetchTenantDocs));
+    return sendJson(res, 200, { ok: true, users: results });
+  }
+
+  async function handleAdminSharedDocs(req, res) {
+    if (!sharedDocsAdminBase) throw new HttpError(503, '共享文档库地址未配置');
+    let result;
+    try {
+      result = await requestJson(sharedDocsAdminBase + '/v1/docs?includeBody=1&limit=500', {
+        timeoutMs: 8000,
+        headers: config.sharedServiceToken ? { 'X-Suance-Service': config.sharedServiceToken } : {},
+      });
+    } catch (err) {
+      throw new HttpError(502, '共享文档库暂时不可用：' + sanitize((err && err.message) || '连接失败', 120));
+    }
+    if (result.status !== 200 || !result.json) throw new HttpError(502, '共享文档库读取失败（HTTP ' + result.status + '）');
+    return sendJson(res, 200, { ok: true, docs: Array.isArray(result.json.items) ? result.json.items : [] });
+  }
+
+  async function handleAdminDeleteSharedDoc(req, res, admin) {
+    const body = await readJsonObject(req);
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!/^[A-Za-z0-9._:-]{1,100}$/.test(id)) throw new HttpError(400, '共享文档编号无效');
+    const result = await sharedServiceJson('/admin/docs/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (result.status === 404) throw new HttpError(404, '共享文档不存在');
+    if (result.status < 200 || result.status >= 300) throw new HttpError(502, '删除共享文档失败（HTTP ' + result.status + '）');
+    store.audit(admin.name, 'delete-shared-doc', id, null);
+    return sendJson(res, 200, { ok: true });
   }
 
   // ---------- sessions ----------
@@ -506,6 +679,18 @@ export function createGateway(options = {}) {
         return handleAdminAction(req, res, admin, target);
       }
 
+      if (pathname === '/api/admin/tenant-docs' && method === 'GET') {
+        return handleAdminTenantDocs(req, res);
+      }
+
+      if (pathname === '/api/admin/shared-docs' && method === 'GET') {
+        return handleAdminSharedDocs(req, res);
+      }
+
+      if (pathname === '/api/admin/shared-docs/delete' && method === 'POST') {
+        return handleAdminDeleteSharedDoc(req, res, admin);
+      }
+
       if (pathname === '/api/admin/audit' && method === 'GET') {
         const limit = Number.parseInt(url.searchParams.get('limit') || '100', 10);
         return sendJson(res, 200, { ok: true, entries: store.listAudit(limit) });
@@ -658,7 +843,7 @@ export function createGateway(options = {}) {
     redirect(res, portalHome());
   }
 
-  function handleTenant(req, res, tenantName) {
+  async function handleTenant(req, res, tenantName) {
     const method = req.method || 'GET';
     const rawUrl = req.url || '/';
     let url;
@@ -692,6 +877,11 @@ export function createGateway(options = {}) {
       req.resume();
       if (isApiRequest(pathname, method)) sendJson(res, 503, { ok: false, error: '工作区尚未就绪，请联系管理员' });
       else sendText(res, 503, '工作区尚未就绪，请联系管理员');
+      return;
+    }
+
+    if (pathname === '/_gateway/shared/publish' && method === 'POST') {
+      await handleSharedPublish(req, res, auth.user);
       return;
     }
 
@@ -871,6 +1061,10 @@ export function createGateway(options = {}) {
       else sendText(res, 503, '工作区尚未就绪，请联系管理员');
       return;
     }
+    if (sub === '/_gateway/shared/publish' && method === 'POST') {
+      await handleSharedPublish(req, res, auth.user);
+      return;
+    }
     proxyToTenant(req, res, auth.user, auth.user.name, {
       upstreamPath: sub + (url.search || ''),
       canonicalHost: config.publicHost,
@@ -974,7 +1168,7 @@ export function createGateway(options = {}) {
     }
     const match = tenantHostRe.exec(host);
     if (match) {
-      handleTenant(req, res, match[1]);
+      await handleTenant(req, res, match[1]);
       return;
     }
     req.resume();

@@ -388,6 +388,15 @@ test('容器租户服务 · 共享资料合并、library_search、只读保护�
     format: 'md',
     type: '工作稿',
   })
+  // Gateway-only local docs endpoint used by admin visibility (excludes shared docs).
+  const gateDocs = await api('gateway/docs')
+  assert.equal(gateDocs.docs.length, 1)
+  assert.equal(gateDocs.docs[0].id, localDoc.id)
+  assert.equal(gateDocs.docs[0].body, '本地正文')
+  const wrongUser = await fetch(base + 'gateway/docs', {
+    headers: { ...auth, 'x-suance-user': 'someone-else' },
+  })
+  assert.equal(wrongUser.status, 403)
   const localSource = await api('save/sources', {
     title: '本地资料',
     url: 'https://e.huawei.com/local-source',
@@ -404,6 +413,22 @@ test('容器租户服务 · 共享资料合并、library_search、只读保护�
   assert.equal(merged.sources.at(-1).id, 'shared:src:s2')
   assert.equal(new Set(merged.docs.map((d) => d.id)).size, merged.docs.length)
   assert.equal(new Set(merged.sources.map((s) => s.id)).size, merged.sources.length)
+
+  // Force-refresh pulls newly published shared docs into the tenant feed.
+  docs.push({
+    id: 'd2',
+    title: '刚发布的共享方案',
+    type: '方案',
+    format: 'docx',
+    deal: '',
+    version: 1,
+    updated: '2026-11-03T08:00:00.000Z',
+    created: '2026-11-03T08:00:00.000Z',
+    body: '## 新共享文档\n\n正文',
+  })
+  await api('shared/refresh', {})
+  const refreshed = await api('state')
+  assert.ok(refreshed.docs.some((d) => d.id === 'shared:doc:d2'))
 
   // Write paths reject shared ids with a clear read-only error.
   await rejectReadonly('save/sources', {

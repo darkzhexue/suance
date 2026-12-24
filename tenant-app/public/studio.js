@@ -208,6 +208,25 @@ export function createStudio({
     marketSearchTimer = null,
     lastChat = ''
   const route = (x, b, raw) => api('studio/' + x, b, raw)
+  const sharedDocId = (docId) => 'share:' + (get().user || '') + ':' + docId
+  const isDocShared = (d) => !!d?.id && (get().docs || []).some((x) => x.shared && x.sharedId === sharedDocId(d.id))
+  async function publishSharedDoc(d) {
+    const res = await fetch('./_gateway/shared/publish', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Compute': '1' },
+      body: JSON.stringify({ docId: d.id, title: d.title, type: d.type, format: d.format, body: d.body }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.status === 401) {
+      login()
+      throw Error('')
+    }
+    if (!res.ok) throw Error(data.error || '发布到共享文档库失败')
+    await api('shared/refresh', {})
+    await refresh()
+    return data
+  }
   const cmd = (k, label = '', ic = '', id = '', cl = '', tip = '') =>
     `<button type="button" class="${cl}" data-do="${k}" data-val="${esc(id)}" title="${esc(tip || label)}" aria-label="${esc(tip || label || k)}">${ic ? icon(ic, 17) : ''}${esc(label)}</button>`
   const ic = (k, name, tip, id = '') => cmd(k, '', name, id, 'iconOnly', tip)
@@ -920,7 +939,7 @@ export default {
       `<div class="cvTop">${ic('focus', focusMode ? 'minimize-2' : 'maximize-2', '切换全宽画布')}<span class="spacer"></span>${cmd('docMode', edit ? '预览' : '编辑', edit ? 'book-open' : 'pencil-line')}${ic('versions', 'history', '版本与恢复')}${ic('save', 'save', '保存版本')}${cmd('download', '导出', 'download', '', 'solid')}${ic('closeDoc', 'x', '收起画布')}</div>
   <div class="docLine">${icon(fileIcons[type] || 'file-text', 20)}<input id="docTitle" maxlength="160" value="${esc(doc.title)}" aria-label="文档名">${type === 'pptx' && !edit ? cmd('slideMode', slideMode ? '正文' : '放映', slideMode ? 'align-left' : 'presentation') : ''}<span id="saveFlag">${dirty ? '未保存' : 'v' + (doc.version || 1)}</span></div>
   <div class="cvBody">${!edit && type === 'pptx' && slideMode ? '<div id="paper" class="slides">正在排版…</div>' : edit ? `<textarea id="bodyText" placeholder="在这里写正文，输入 ## 作为章节或幻灯片标题">${esc(doc.body)}</textarea>` : `<article id="paper"><span>${formats[type]}　/　工作稿</span><h1>${esc(doc.title)}</h1>${md(doc.body)}</article>`}</div>
-  <div class="cvBar">${cmd('quote', '选段改写', 'wand-sparkles')}${cmd('audit', '检查文稿', 'list-checks')}<span class="spacer"></span>${ic('linkDoc', 'briefcase-business', '关联商机')}${ic('cloneDoc', 'copy', '另存一份')}${doc.id ? btn('', 'remove', 'trash-2', 'bare', 'docs/' + doc.id) : ''}</div>`
+  <div class="cvBar">${cmd('quote', '选段改写', 'wand-sparkles')}${cmd('audit', '检查文稿', 'list-checks')}<span class="spacer"></span>${doc.id && !doc.shared && get().gateway && get().user ? cmd('publishDoc', isDocShared(doc) ? '更新共享' : '发布共享', 'share-2', '', '', isDocShared(doc) ? '更新共享文档库中的版本' : '发布到共享文档库，其他租户可见') : ''}${ic('linkDoc', 'briefcase-business', '关联商机')}${ic('cloneDoc', 'copy', '另存一份')}${doc.id ? btn('', 'remove', 'trash-2', 'bare', 'docs/' + doc.id) : ''}</div>`
     if ($('#paper.slides')) handle(() => previewSlides($('#paper.slides')))
   }
   async function saveDoc() {
@@ -1527,6 +1546,17 @@ export default {
         return
       case 'save':
         return saveDoc()
+      case 'publishDoc': {
+        if (blocked()) return
+        if (!doc?.id) return say('请先保存文档')
+        if (doc.shared) return say('共享文档只读，请先复制为我的草稿')
+        if (dirty) await saveDoc()
+        const saved = record('docs', doc.id) || doc
+        await publishSharedDoc(saved)
+        draw()
+        say('已发布到共享文档库，其他租户可见')
+        return
+      }
       case 'cloneDoc': {
         const copy = { ...doc, id: undefined, version: undefined, title: doc.title + ' · 副本' }
         doc = copy

@@ -3,7 +3,7 @@
 export const SHARED_READONLY = '共享内容只读，请复制为自己的草稿'
 export const isSharedId = (id) => String(id ?? '').startsWith('shared:')
 
-const TTL = 30000
+const TTL = 10000
 const TIMEOUT = 4000
 const text = (x) => (x == null ? '' : typeof x === 'string' ? x : String(x))
 

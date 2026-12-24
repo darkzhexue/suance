@@ -176,6 +176,16 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
           </table>
         </div>
       </div>
+      <div class="card mt">
+        <h2>全部租户文档</h2>
+        <p class="hint">管理员可查看所有租户工作区中的本地文档（含未发布到共享库的文档）；仅查看，不修改租户数据。</p>
+        <div id="tenantDocs"></div>
+      </div>
+      <div class="card mt">
+        <h2>共享文档库</h2>
+        <p class="hint">所有租户发布到共享文档库的文档，其他租户只读可见。</p>
+        <div id="sharedDocs"></div>
+      </div>
     </div>
   </section>
 </main>
@@ -392,7 +402,53 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     if (ir.ok && ir.data.ok) renderInvites(ir.data.invites || []);
     var ar = await api('/api/admin/audit?limit=50');
     if (ar.ok && ar.data.ok) renderAudit(ar.data.entries || []);
+    var tr = await api('/api/admin/tenant-docs');
+    if (tr.ok && tr.data.ok) renderTenantDocs(tr.data.users || []);
+    else $('tenantDocs').innerHTML = '<p class="hint">读取失败：' + esc((tr.data && tr.data.error) || '') + '</p>';
+    var sr = await api('/api/admin/shared-docs');
+    if (sr.ok && sr.data.ok) renderSharedDocs(sr.data.docs || []);
+    else $('sharedDocs').innerHTML = '<p class="hint">读取失败：' + esc((sr.data && sr.data.error) || '') + '</p>';
   }
+
+  function renderTenantDocs(users) {
+    if (!users.length) { $('tenantDocs').innerHTML = '<p class="hint">暂无租户</p>'; return; }
+    $('tenantDocs').innerHTML = users.map(function (u) {
+      var docs = u.docs || [];
+      var body = docs.length
+        ? '<div class="table-wrap"><table><thead><tr><th>文档</th><th>类型</th><th>版本</th><th>更新时间</th><th>正文</th></tr></thead><tbody>' + docs.map(function (d) {
+            return '<tr><td><strong>' + esc(d.title) + '</strong><br><small>' + esc(d.id) + '</small></td>' +
+              '<td>' + esc(d.type || '') + '<br><small>' + esc(d.format || '') + '</small></td>' +
+              '<td>v' + esc(d.version || 1) + '</td>' +
+              '<td><small>' + esc(d.updated ? new Date(d.updated).toLocaleString() : '') + '</small></td>' +
+              '<td><details><summary>查看</summary><pre style="white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;font-size:12px">' + esc(d.body || '') + '</pre></details></td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<p class="hint">暂无文档</p>';
+      return '<details style="margin:10px 0"><summary><strong>' + esc(u.name) + '</strong> <span class="badge role-' + esc(u.role) + '">' + esc(ROLE[u.role] || u.role) + '</span> · ' + docs.length + ' 份文档' + (u.error ? ' · 读取失败：' + esc(u.error) : '') + '</summary>' + body + '</details>';
+    }).join('');
+  }
+
+  function renderSharedDocs(docs) {
+    if (!docs.length) { $('sharedDocs').innerHTML = '<p class="hint">共享文档库为空</p>'; return; }
+    $('sharedDocs').innerHTML = '<div class="table-wrap"><table><thead><tr><th>文档</th><th>编号</th><th>版本</th><th>正文</th><th>操作</th></tr></thead><tbody>' + docs.map(function (d) {
+      return '<tr><td><strong>' + esc(d.title) + '</strong><br><small>' + esc(d.type || '') + ' · ' + esc(d.format || '') + '</small></td>' +
+        '<td><small>' + esc(d.id) + '</small></td><td>v' + esc(d.version || 1) + '</td>' +
+        '<td><details><summary>查看</summary><pre style="white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;font-size:12px">' + esc(d.body || '') + '</pre></details></td>' +
+        '<td><button class="btn small danger" type="button" data-share-del="' + esc(d.id) + '">删除</button></td></tr>';
+    }).join('') + '</tbody></table></div>';
+  }
+
+  $('sharedDocs').addEventListener('click', async function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-share-del]') : null;
+    if (!btn || btn.disabled) return;
+    var id = btn.getAttribute('data-share-del');
+    if (!window.confirm('确定从共享文档库删除「' + id + '」及其全部版本吗？')) return;
+    btn.disabled = true;
+    var r = await api('/api/admin/shared-docs/delete', { method: 'POST', body: { id: id } });
+    btn.disabled = false;
+    if (!r.ok || !r.data.ok) { toast((r.data && r.data.error) || '删除失败', 'err'); return; }
+    toast('已删除共享文档', 'ok');
+    await loadAdmin();
+  });
 
   $('userRows').addEventListener('click', async function (e) {
     var btn = e.target && e.target.closest ? e.target.closest('button[data-action]') : null;

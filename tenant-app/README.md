@@ -54,7 +54,8 @@
 
 - 设置 `GATEWAY_AUTH_SECRET` 后进入网关认证模式：不要求 `APP_PASSWORD` / `APP_PASSWORD_HASHES`，`/api/*`（含 `/api/studio/file`）仅在 `x-suance-gateway` 精确等于该密钥时放行，否则返回 401 `{error:"请先登录"}`。网关需为对应租户容器注入该请求头；`x-suance-user` 可覆盖 `TENANT_USER` 作为当前用户。`/api/state` 增加 `gateway`、`user`、`logoutUrl`、`canConfigure`，退出按钮跳转 `/logout`；系统设置仍可保存模型与检索配置（写入 `DATA_DIR/provider.json`）。密钥留空时保持原单实例登录逻辑。
 - `HOST` 默认为 `127.0.0.1`，容器内可设 `HOST=0.0.0.0` 与 `PORT=3867`。
-- 可选共享只读内容：`SHARED_LIBRARY_URL`、`SHARED_DOCS_URL`、`SHARED_SERVICE_TOKEN`。服务返回 JSON 列表（根路径或 `/sources`、`/docs`），应用启动时拉取、每 30 秒刷新、超时 4 秒；不可用时忽略并返回空共享列表。共享资料 id 形如 `shared:src:*`、`shared:doc:*`，标记 `shared:true, readOnly:true`，保存/删除或绑定文档会被拒绝；可在界面查看后复制为本地草稿，`library_search` 也会检索共享资料。两地址都留空时行为与原版一致。
+- 可选共享只读内容：`SHARED_LIBRARY_URL`、`SHARED_DOCS_URL`、`SHARED_SERVICE_TOKEN`。服务返回 JSON 列表（根路径或 `/sources`、`/docs`），应用启动时拉取、每 15 秒刷新、超时 4 秒；不可用时忽略并返回空共享列表。共享资料 id 形如 `shared:src:*`、`shared:doc:*`，标记 `shared:true, readOnly:true`，保存/删除或绑定文档会被拒绝；可在界面查看后复制为本地草稿，`library_search` 也会检索共享资料。两地址都留空时行为与原版一致。
+- 网关模式下可把本地文档发布到共享文档库：界面调用同源 `POST ./_gateway/shared/publish`（由网关校验会话与管理员令牌后写入 `docs-service`），随后调用 `POST /api/shared/refresh` 刷新共享 feed。仅 `GATEWAY_AUTH_SECRET` 认证通过时可访问内部 `GET /api/gateway/docs`，供管理员门户读取所有租户的本地文档索引。
 
 ## 单实例生产部署（示例）
 

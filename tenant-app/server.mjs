@@ -43,7 +43,7 @@ const shared = createSharedFeed({
 })
 if (shared.enabled) {
   shared.refresh().catch(() => {})
-  setInterval(() => shared.refresh().catch(() => {}), 30000).unref()
+  setInterval(() => shared.refresh().catch(() => {}), 15000).unref()
 }
 mkdirSync(data, { recursive: true, mode: 0o700 })
 const db = new DatabaseSync(join(data, 'hub.db'))
@@ -363,6 +363,15 @@ app.get('/api/state', async (req, res) => {
     thinkingControl: new URL(providerBase).origin === 'https://api.deepseek.com' ||
       process.env.DEEPSEEK_GATEWAY_THINKING === 'deepseek',
   })
+})
+app.get('/api/gateway/docs', (req, res) => {
+  if (!gatewayMode) return res.status(404).json({ error: '未找到' })
+  if (req.gatewayUser !== tenantUser) return res.status(403).json({ error: '无权访问' })
+  res.json({ docs: all(req.space, 'docs') })
+})
+app.post('/api/shared/refresh', async (req, res) => {
+  await shared.refresh()
+  res.json({ ok: true, docs: shared.current().docs.length })
 })
 app.post('/api/save/:kind', (req, res) => {
   const kind = req.params.kind,

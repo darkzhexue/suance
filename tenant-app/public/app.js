@@ -486,7 +486,7 @@ function docsPage() {
         .filter(matches)
         .map(
           (d) =>
-            `<div class="resource">${icon('file-text', 23)}<div class="grow"><strong>${esc(d.title)}</strong>${d.shared ? ' ' + tag('共享', 2) : ''}<small>${esc(d.type)} · ${stamp(d.updated)} · 第 ${d.version} 版 ${esc(find('deals', d.deal)?.title || '')}</small></div>${d.shared ? btn('查看', 'sharedDoc', 'book-open', '', d.id) : btn('编辑与导出', 'doc', 'square-pen', '', d.id)}</div>`,
+            `<div class="resource">${icon('file-text', 23)}<div class="grow"><strong>${esc(d.title)}</strong>${d.shared ? ' ' + tag('共享', 2) : ''}<small>${esc(d.type)} · ${stamp(d.updated)} · 第 ${d.version} 版 ${esc(find('deals', d.deal)?.title || '')}</small></div>${d.shared ? btn('查看', 'sharedDoc', 'book-open', '', d.id) : btn('编辑与导出', 'doc', 'square-pen', '', d.id) + (state.gateway && state.user ? btn('发布共享', 'publishDoc', 'share-2', '', d.id) : '')}</div>`,
         )
         .join('') || noData('还没有保存的文档，可从配置、对比、技术说明或商机纪要生成')
     }</section>`
@@ -497,6 +497,24 @@ const templates = {
   技术方案: ['现网与目标', '架构与容量计算', '选型清单', '迁移与回退', '验收条件', '资料来源'],
   售前汇报提纲: ['决策问题', '现状和影响', '架构选择', '验证结果与差异', '实施和风险', '待决策事项'],
   内部会议纪要: ['日期与参与角色', '已达成共识', '待确认事项', '行动、负责人及期限', '风险与依赖'],
+}
+async function publishSharedDoc(d) {
+  if (!state.gateway || !state.user) return say('仅多租户网关模式支持发布到共享文档库')
+  const res = await fetch('./_gateway/shared/publish', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Compute': '1' },
+    body: JSON.stringify({ docId: d.id, title: d.title, type: d.type, format: d.format, body: d.body }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 401) {
+    login()
+    throw Error('')
+  }
+  if (!res.ok) throw Error(data.error || '发布到共享文档库失败')
+  await api('shared/refresh', {})
+  await refresh()
+  return data
 }
 function editor(d = {}) {
   return studio.open({ doc: d, deal: d.deal || '' })
@@ -1029,6 +1047,14 @@ async function click(a, id, el) {
     }
     case 'doc':
       return editor(find('docs', id))
+    case 'publishDoc': {
+      const d = find('docs', id)
+      if (!d) return say('文档不存在或已更新')
+      if (d.shared) return say('共享文档只读，请先复制为我的草稿')
+      await publishSharedDoc(d)
+      say('已发布到共享文档库，其他租户可见')
+      return
+    }
     case 'templates':
       return pop(
         '选择文档模板',
