@@ -104,6 +104,8 @@ export function loadConfig(env = process.env) {
     tenantStartTimeoutMs: intValue(env.TENANT_START_TIMEOUT_MS, 20000),
     tenantIdleStopSec: intValue(env.TENANT_IDLE_STOP_SEC, 3600),
     tenantIdleCheckSec: intValue(env.TENANT_IDLE_CHECK_SEC, 60),
+    tenantSearchMaxCalls: intValue(env.TENANT_SEARCH_MAX_CALLS, 30),
+    tenantSearchMaxRounds: intValue(env.TENANT_SEARCH_MAX_ROUNDS, 8),
     sessionTtlSec: intValue(env.SESSION_TTL_SEC, DEFAULT_SESSION_TTL_SEC),
   });
 }

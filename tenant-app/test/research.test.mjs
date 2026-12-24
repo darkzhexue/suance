@@ -4,6 +4,7 @@ import { webUrl, publicAddress } from '../lib/public-network.mjs'
 import { lookup, parsePublic, searchRequest, publicUrl } from '../lib/research.mjs'
 import { thinkingParams, messagesOf } from '../lib/stream.mjs'
 import { instruction } from '../plugins/studio.mjs'
+import { createSearchGuard } from '../lib/search-guard.mjs'
 
 function setSearchEnv(t, values = {}) {
   const keys = ['DEEPSEEK_API_KEY', 'DEEPSEEK_SEARCH_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_SEARCH_URL', 'BRAVE_SEARCH_API_KEY', 'SEARCH_PROVIDER']
@@ -184,7 +185,7 @@ test('DeepSeek 思考档位和工具续传使用实际协议，兼容网关默�
   assert.equal(messagesOf(history, { carryReasoning: true })[0].reasoning_content, 'fixture')
 })
 
-test('本轮提示允许按需联网检索，不设次数上限', async () => {
+test('本轮提示允许按需联网检索，并要求证据足够后收敛', async () => {
   const base = {
     ctx: {},
     products: [],
@@ -200,16 +201,47 @@ test('本轮提示允许按需联网检索，不设次数上限', async () => {
   }
   let text = await instruction(base, '')
   assert.match(text, /按需使用 web_search 和 open_source/)
-  assert.match(text, /检索次数不设上限/)
+  assert.match(text, /不预先限定检索次数/)
+  assert.match(text, /证据足够/)
+  assert.match(text, /停止检索/)
   assert.doesNotMatch(text, /最多|剩余|额度|预算|禁止超限/)
   text = await instruction({ ...base, mode: 'deep' }, '')
   assert.match(text, /按需使用 web_search 和 open_source/)
-  assert.match(text, /检索次数不设上限/)
+  assert.match(text, /不预先限定检索次数/)
+  assert.match(text, /逐步收敛|收敛/)
   assert.doesNotMatch(text, /最多|剩余|额度|预算|禁止超限/)
   text = await instruction({ ...base, web: false }, '')
-  assert.doesNotMatch(text, /检索次数不设上限|按需使用 web_search/)
+  assert.doesNotMatch(text, /不预先限定检索次数|按需使用 web_search/)
   text = await instruction({ ...base, allowed: new Set(['open_source']) }, '')
-  assert.doesNotMatch(text, /按需使用 web_search|检索次数不设上限/)
+  assert.doesNotMatch(text, /按需使用 web_search|不预先限定检索次数/)
+})
+
+test('检索安全上限 · 按轮次与总调用收敛，重复请求不占额度', () => {
+  const guard = createSearchGuard({ maxCalls: 5, maxRounds: 2 })
+  assert.equal(guard.check({ round: 1 }).allowed, true)
+  assert.equal(guard.check({ round: 1 }).allowed, true)
+  assert.match(guard.hint(), /接近安全上限/)
+  assert.equal(guard.check({ round: 2 }).allowed, true)
+  assert.equal(guard.check({ round: 2 }).allowed, true)
+  assert.equal(guard.check({ round: 2 }).allowed, true)
+  assert.deepEqual(guard.state(), { calls: 5, rounds: 2, locked: false })
+  const blocked = guard.check({ round: 3 })
+  assert.equal(blocked.allowed, false)
+  assert.match(blocked.message, /安全上限/)
+  assert.equal(guard.locked, true)
+
+  const rounds = createSearchGuard({ maxCalls: 100, maxRounds: 2 })
+  assert.equal(rounds.check({ round: 1 }).allowed, true)
+  assert.equal(rounds.check({ round: 1 }).allowed, true)
+  assert.equal(rounds.check({ round: 2 }).allowed, true)
+  assert.equal(rounds.check({ round: 3 }).allowed, false)
+  assert.equal(rounds.locked, true)
+
+  const duplicate = createSearchGuard({ maxCalls: 1, maxRounds: 1 })
+  assert.equal(duplicate.check({ round: 1, duplicate: true }).allowed, true)
+  assert.equal(duplicate.state().calls, 0)
+  assert.equal(duplicate.check({ round: 1 }).allowed, true)
+  assert.equal(duplicate.check({ round: 1 }).allowed, false)
 })
 
 test('PPT 专属提示词只注入 PPT 任务，不影响 Word', async () => {

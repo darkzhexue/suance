@@ -208,6 +208,10 @@ export function createProvisioner({ config, store, runner }) {
       `SHARED_SERVICE_TOKEN=${config.sharedServiceToken}`,
       '-e',
       'NODE_OPTIONS=--max-old-space-size=192',
+      '-e',
+      `SEARCH_MAX_CALLS=${config.tenantSearchMaxCalls}`,
+      '-e',
+      `SEARCH_MAX_ROUNDS=${config.tenantSearchMaxRounds}`,
       config.tenantImage,
     ];
   }

@@ -114,7 +114,7 @@ export class SalesAdapter extends LlmAdapter {
     if (Number.isInteger(maxTokens) && maxTokens > 0) body.max_tokens = maxTokens
     if (o.tools?.length) {
       body.tools = o.tools
-        .filter((t) => j.allowed.has(t.name))
+        .filter((t) => j.allowed.has(t.name) && !(typeof j.toolBlocked === 'function' && j.toolBlocked(t.name)))
         .map((t) => ({
           type: 'function',
           function: { name: t.name, description: t.description, parameters: t.parameters },

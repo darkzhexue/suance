@@ -10,6 +10,7 @@ import { nativePlugin, instruction } from '../plugins/studio.mjs'
 import { attachment } from './attachments.mjs'
 import { renderFile, storyboard } from './publish.mjs'
 import { SHARED_READONLY, isSharedId } from './shared.mjs'
+import { createSearchGuard, SEARCH_TOOLS } from './search-guard.mjs'
 
 const busy = new Map(),
   notifications = new EventEmitter()
@@ -309,6 +310,11 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     let lastFlush = 0
     const seen = new Set()
     let searchBlocked = false
+    const searchGuard = createSearchGuard({
+      maxCalls: Number(process.env.SEARCH_MAX_CALLS) || 30,
+      maxRounds: Number(process.env.SEARCH_MAX_ROUNDS) || 8,
+    })
+    const stepLimit = Number(process.env.AGENT_STEP_LIMIT || 20)
     const persist = () => {
       Object.assign(t, save(s, 'conversations', t, t.id))
       lastFlush = Date.now()
@@ -349,12 +355,22 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
           !(searchBlocked && kind === 'search'),
           '本轮搜索服务返回限流或鉴权错误，已停止继续搜索。请直接用已查到的资料回答，不要再次调用 web_search。',
         )
+        const gate = searchGuard.check({ round: this.calls })
+        check(gate.allowed, gate.message)
         seen.add(key)
         try { return await run() }
         catch (e) {
           if (kind === 'search' && /HTTP (401|403|429)\b/.test(e.message)) searchBlocked = true
           throw e
         }
+      },
+      searchHint() {
+        return searchGuard.hint()
+      },
+      toolBlocked(name) {
+        if (!SEARCH_TOOLS.includes(name)) return false
+        if (searchGuard.locked) return true
+        return Number.isFinite(stepLimit) && stepLimit > 1 && this.calls >= stepLimit - 1
       },
       extension(draft) {
         (bot.extensions ??= [])
