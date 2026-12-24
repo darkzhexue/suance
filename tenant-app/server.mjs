@@ -335,6 +335,8 @@ app.get('/api/state', async (req, res) => {
     login: loginRequired,
     gateway: gatewayMode,
     user: req.gatewayUser || '',
+    role: req.get('x-suance-role') || '',
+    portalUrl: req.get('x-suance-portal-url') || '',
     logoutUrl: gatewayMode ? '/logout' : '',
     canConfigure: loginRequired || gatewayMode,
     endpoint: new URL(providerBase).origin,

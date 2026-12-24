@@ -321,6 +321,7 @@ export function createStudio({
     ${cmd('panel', '插件市场', 'store', 'market', 'railItem' + (panel === 'market' ? ' on' : ''))}
     ${cmd('more', '更多', 'ellipsis', '', 'railItem')}
     <div class="railLabel">工作空间</div>
+    ${get().role === 'admin' && get().portalUrl ? cmd('portal', '管理门户', 'shield-check', '', 'railItem') : ''}
     ${cmd('projects', '项目空间', 'folder-kanban', '', 'railItem')}${nav('sales', '销售跟进', 'briefcase-business')}${nav('docs', '我的文档', 'files')}${nav('sources', '资料库', 'library-big')}
     ${nav('products', '产品库', 'boxes')}${cmd('toolbox', '配置与对比', 'git-compare', '', 'railItem')}<div class="railLabel line"><span>${historyTab ? '已归档' : '最近对话'}</span>${ic('archived', historyTab ? 'history' : 'archive', historyTab ? '返回最近对话' : '归档对话')}</div>
     <div id="threadList">${historyList()}</div></div>
@@ -1183,6 +1184,9 @@ export default {
         if (blocked()) return
         close()
         return id === 'tech' ? explain(get().products[0].id) : navigate(id)
+      case 'portal':
+        if (get().portalUrl) location.href = get().portalUrl
+        return
       case 'panel':
         if (blocked()) return
         close()

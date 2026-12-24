@@ -530,7 +530,7 @@ function settings() {
   return (
     page('系统设置', '算策 v2.4.0 · DeepSeek Harness 0.3.0-rc.3') +
     `<div class="cards"><section class="panel pad"><h2>模型与检索</h2>${item('DeepSeek', state.model || '未配置 · 本地工具可用')}${mp ? item('模型参数', tokenText(mp.contextWindow) + ' 上下文 · ' + tokenText(mp.maxOutput) + ' 最大输出 · 思考档位 ' + ((mp.levels || []).map((x) => (THINKING_UI.find(([k]) => k === x) || [x, x])[1]).join('/') || '不发送参数')) : ''}${item('DeepSeek 搜索', state.deepseekSearch ? (state.deepseekSearchKey ? '已启用 · DeepSeek 原厂搜索（独立 Search Key）' : '已启用 · DeepSeek 原厂搜索（复用模型 API Key，质量高）') : '填写 DeepSeek 原厂模型 API Key 后自动启用')}${item('备用搜索', (state.braveSearch ? 'Brave Search' : '未配置 Brave') + ' · 内置 Bing / 360 兜底')}${item('服务地址', state.endpoint)}${state.login || state.gateway || state.canConfigure ? btn('配置 API 与密钥', 'provider', 'settings-2', 'primary') : '<p>在服务端 .env 配置 DEEPSEEK_MODEL 和 DEEPSEEK_API_KEY；DeepSeek 搜索复用同一 Key，也可另填 Search Key。联网搜索已内置可用。</p>'}</section>
- <section class="panel pad"><h2>工作空间</h2>${item('当前空间', state.space === 'demo' ? '示例数据 · 独立保存' : '个人空间')}${item('访问控制', state.login ? '已启用登录' : state.gateway ? '容器工作区 · 网关已认证' : '本机预览 · 仅回环地址')}${state.preview ? btn('切换空间', 'switch', 'layers') : btn('退出登录', 'logout', 'log-out')}</section><section class="panel pad"><h2>数据与更新</h2><p>产品修改、商机与文档保存在服务器 SQLite。版本升级前备份数据库和 .env。导出包含商机、资料和当前文稿，不含聊天、密钥、附件和历史版本。请妥善保管。</p>${btn('导出当前空间 JSON', 'backup', 'download')}</section></div>
+ <section class="panel pad"><h2>工作空间</h2>${item('当前空间', state.space === 'demo' ? '示例数据 · 独立保存' : '个人空间')}${item('访问控制', state.login ? '已启用登录' : state.gateway ? '容器工作区 · 网关已认证' : '本机预览 · 仅回环地址')}${state.role === 'admin' && state.portalUrl ? '<p>' + btn('打开管理门户（审核用户）', 'portal', 'shield-check', 'primary') + '</p>' : ''}${state.preview ? btn('切换空间', 'switch', 'layers') : btn('退出登录', 'logout', 'log-out')}</section><section class="panel pad"><h2>数据与更新</h2><p>产品修改、商机与文档保存在服务器 SQLite。版本升级前备份数据库和 .env。导出包含商机、资料和当前文稿，不含聊天、密钥、附件和历史版本。请妥善保管。</p>${btn('导出当前空间 JSON', 'backup', 'download')}</section></div>
  <section class="panel pad"><h2>政企销售阶段模板</h2><p>可在 catalog/stages.json 中按团队流程调整阶段名称和检查项。此模板不代表华为内部审批制度。</p>${table([['阶段', '推进前检查'], ...state.stages.map((s) => [s.name, s.gate])])}</section>`
   )
 }
@@ -891,6 +891,9 @@ async function click(a, id, el) {
         true,
       )
     }
+    case 'portal':
+      if (state.portalUrl) location.href = state.portalUrl
+      return
     case 'logout':
       if (state.gateway) {
         location.href = state.logoutUrl || '/logout'
