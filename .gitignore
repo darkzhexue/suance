@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+
+# Local data and private legacy snapshots
+data/
+seed/legacy-hub.db
+seed/legacy-hub.db-shm
+seed/legacy-hub.db-wal
+*.db-shm
+*.db-wal
