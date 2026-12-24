@@ -1205,30 +1205,41 @@ document.addEventListener('keydown', (e) => {
     globalSearch()
   }
 })
+function remindModelKey() {
+  if (!state || state.modelKeyConfigured) return
+  pop(
+    '请配置模型 API Key',
+    `<div class="keyReminder"><p>当前租户还没有配置 DeepSeek 模型 API Key，现在还不能开始对话。</p><p class="hint">填写 DeepSeek 原厂 API Key 即可开始对话，并会自动启用原厂搜索服务。配置成功后，下次启动不会再弹出这条提醒。</p><div class="pModalActs"><button type="button" class="pBtn primary" data-action="provider">${icon('key-round', 15)}去配置</button><button type="button" class="pBtn" data-action="dismiss">稍后再说</button></div></div>`,
+  )
+}
 async function start() {
   await refresh()
   const key = location.hash.slice(1)
-  if (key.startsWith('product/')) {
-    const id = key.slice(8)
-    navigate('products')
-    const target = find('products', id)
-    if (target) hardware.detail(target)
-    return
+  const openRoute = async () => {
+    if (key.startsWith('product/')) {
+      const id = key.slice(8)
+      navigate('products')
+      const target = find('products', id)
+      if (target) hardware.detail(target)
+      return
+    }
+    if (key.startsWith('compare/')) {
+      const ids = key
+        .slice(8)
+        .split(',')
+        .filter((id) => find('products', id))
+        .slice(0, 4)
+      if (ids.length > 1) return enterComparison(ids)
+    }
+    if (key === 'tech') return explain(product)
+    if (key.startsWith('c/')) return studio.open({ id: key.slice(2) })
+    if (key.startsWith('d/')) return studio.open({ doc: find('docs', key.slice(2)) })
+    if (key === 'plugins' || key === 'market') return studio.open({ panel: key })
+    if (Object.hasOwn(menu, key)) return navigate(key)
+    return studio.open()
   }
-  if (key.startsWith('compare/')) {
-    const ids = key
-      .slice(8)
-      .split(',')
-      .filter((id) => find('products', id))
-      .slice(0, 4)
-    if (ids.length > 1) return enterComparison(ids)
-  }
-  if (key === 'tech') return explain(product)
-  if (key.startsWith('c/')) return studio.open({ id: key.slice(2) })
-  if (key.startsWith('d/')) return studio.open({ doc: find('docs', key.slice(2)) })
-  if (key === 'plugins' || key === 'market') return studio.open({ panel: key })
-  if (Object.hasOwn(menu, key)) return navigate(key)
-  return studio.open()
+  await openRoute()
+  remindModelKey()
 }
 const studio = createStudio({
   $,

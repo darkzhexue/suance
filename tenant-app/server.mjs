@@ -375,6 +375,7 @@ app.get('/api/state', async (req, res) => {
     agentTools: [...new Set([...chat.tools, ...(h.plugins ? h.plugins.list().flatMap((p) => p.tools) : [])])],
     plugins: h.plugins ? h.plugins.list() : [],
     model: activeModel,
+    modelKeyConfigured: !!process.env.DEEPSEEK_API_KEY,
     defaultModel,
     modelProfile: activeProfile,
     thinkingLevels: activeProfile.levels,

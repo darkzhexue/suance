@@ -1412,3 +1412,7 @@ article td:first-child {
 .skillCard.off { background: #fbfcfc; }
 .skillCard.off h2, .skillCard.off p { opacity: .62; }
 .skillCard.off .badge { opacity: .5; }
+
+.keyReminder p { margin: 0 0 10px; line-height: 1.8; }
+.keyReminder .hint { margin-bottom: 16px; color: #64726c; font-size: 13px; }
+.keyReminder .pModalActs { margin-top: 16px; }
