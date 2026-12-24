@@ -80,6 +80,7 @@ test('独立生产进程 · 登录、空白工作区、更新冲突、重启恢�
   await login()
   const initial = await (await api('state')).json()
   assert.equal(initial.space, 'real')
+  assert.equal(initial.appVersion, '3.0.0')
   assert.equal(initial.deals.length, 0)
   assert.equal(initial.model, '')
   assert.equal(initial.modelKeyConfigured, false)

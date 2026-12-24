@@ -25,6 +25,7 @@ import {
 } from './lib/models.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
+const appVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
 const data = resolve(process.env.DATA_DIR || join(root, 'data'))
 const prod = process.env.NODE_ENV === 'production'
 const gatewaySecret = process.env.GATEWAY_AUTH_SECRET || ''
@@ -353,6 +354,7 @@ app.get('/api/state', async (req, res) => {
   }
   res.json({
     today: day(),
+    appVersion,
     preview,
     login: loginRequired,
     gateway: gatewayMode,

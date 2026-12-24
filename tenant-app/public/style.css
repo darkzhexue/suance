@@ -1416,3 +1416,13 @@ article td:first-child {
 .keyReminder p { margin: 0 0 10px; line-height: 1.8; }
 .keyReminder .hint { margin-bottom: 16px; color: #64726c; font-size: 13px; }
 .keyReminder .pModalActs { margin-top: 16px; }
+.brand .ver {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.25;
+  font-weight: 500;
+  font-style: normal;
+  letter-spacing: 0.6px;
+  color: #8a96a8;
+}

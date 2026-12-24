@@ -1,6 +1,6 @@
 {
   "name": "compute-studio",
-  "version": "2.4.0",
+  "version": "3.0.0",
   "description": "计算产品行销与政企商机工作台",
   "main": "server.mjs",
   "scripts": {
