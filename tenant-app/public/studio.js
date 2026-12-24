@@ -348,7 +348,27 @@ export function createStudio({
       ? `<span class="pStatus ok">${icon('circle-check', 14)}已启用</span>`
       : `<span class="pStatus err">${icon('circle-alert', 14)}${p.error ? '加载失败' : '未加载'}</span>`
   }
+  const DSH_MARKET_PLACEHOLDER = {
+    name: 'dsh-market',
+    placeholder: true,
+    loaded: false,
+    tools: [],
+  }
+  function displayPlugins() {
+    return [
+      DSH_MARKET_PLACEHOLDER,
+      ...(get().plugins || []).filter((p) => p.name !== 'dsh-market'),
+    ]
+  }
   function pluginCard(p) {
+    if (p.placeholder) {
+      return `<article class="pCard placeholder" role="button" tabindex="0" data-do="dshMarketNotice" aria-label="DSH Market 现阶段暂不可用">
+      <div class="pCardHead"><b class="pIcon soft">${icon('store', 19)}</b><div class="pMeta"><h3>dsh-market <span class="pTag">展示</span></h3><small>DeepSeek Harness 社区插件市场 · 展示占位</small></div><span class="pStatus soon">${icon('clock', 14)}暂不可用</span></div>
+      <p class="pDesc">原生 DSH 社区插件市场入口。现阶段仅作展示，点击查看说明。</p>
+      <div class="pTools"><code>DSH Market</code><code>暂不可用</code></div>
+      <div class="pActs"><button class="pBtn" data-do="dshMarketNotice">${icon('info', 15)}查看说明</button></div>
+    </article>`
+    }
     const tools = p.tools || []
     const installedAt = p.installedAt
       ? new Date(p.installedAt).toLocaleString('zh-CN', { hour12: false })
@@ -370,7 +390,7 @@ export function createStudio({
     ]
   }
   function pluginsPanel() {
-    const list = get().plugins || []
+    const list = displayPlugins()
     const agentTools = get().agentTools || []
     return `<div class="pHead"><div><h1>${icon('plug', 26)}插件管理</h1><p>管理安装到算策的 DSH 插件。插件在算策服务进程内加载，与对话共享同一套工具注册表；也可以在对话里让算策自己写并安装插件。</p></div>
       <div class="pHeadActs"><button class="pBtn primary" data-do="pluginInstallOpen">${icon('plus', 16)}安装自定义插件</button><button class="pBtn" data-do="panelRefresh">${icon('refresh-cw', 15)}刷新</button></div></div>
@@ -485,7 +505,7 @@ export function createStudio({
       ${ic('collapse', 'panel-left', '打开侧栏')}
       <button class="model pBack" data-do="panelBack">${icon('arrow-left', 16)}返回对话</button>
       <div class="chatTitle">${title}</div>
-      <div class="topRight">${get().preview ? btn(get().space === 'demo' ? '示例空间' : '个人空间', 'switch', 'layers', 'space') : ''}<span class="pTopCount">${icon('plug', 15)}${(get().plugins || []).length} 个插件</span></div>
+      <div class="topRight">${get().preview ? btn(get().space === 'demo' ? '示例空间' : '个人空间', 'switch', 'layers', 'space') : ''}<span class="pTopCount">${icon('plug', 15)}${displayPlugins().length} 个插件</span></div>
     </div><div class="surface" id="surface"><div class="pPage">${panel === 'plugins' ? pluginsPanel() : marketPanel()}</div></div></div></div>`
     $('.railBody').scrollTop = scrollTop
   }
@@ -1315,6 +1335,11 @@ export default {
         say('插件已安装并加载')
         return draw({ keepMenu: true })
       }
+      case 'dshMarketNotice':
+        return pop(
+          'DSH Market',
+          `<div class="dshUnavailable"><div class="dshUnavailableIcon">${icon('store', 30)}</div><h3>DSH Market 现阶段暂不可用</h3><p>目前算策还不能直接安装原生 DSH 社区插件包，这里先保留 DSH Market 展示卡片供查看。后续接入真实插件安装能力后会开放。</p><p class="hint">现在仍可使用“插件管理 → 安装自定义插件”，或在对话里让算策生成单文件插件。</p><div class="pModalActs"><button class="pBtn primary" data-do="dismiss">${icon('check', 15)}知道了</button></div></div>`,
+        )
       case 'pluginRemove': {
         if (!confirm('卸载插件「' + id + '」？卸载后它注册的工具会立即从对话中移除。')) return
         await api('plugins/remove', { name: id })

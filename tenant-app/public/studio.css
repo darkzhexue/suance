@@ -2333,3 +2333,32 @@ button.pick.ultraPick > svg:first-child { color: #5b4bdb; }
   line-height: 1.65;
   border-top: 1px solid #edf5f1;
 }
+
+
+/* DSH Market placeholder card */
+.pCard.placeholder {
+  border-style: dashed;
+  border-color: #b9d8cb;
+  background: linear-gradient(135deg, #f6fbf9, #fbfdfc);
+  cursor: pointer;
+  transition: border-color .18s, box-shadow .18s, transform .18s;
+}
+.pCard.placeholder:hover,
+.pCard.placeholder:focus-visible {
+  border-color: #137561;
+  box-shadow: 0 6px 20px rgba(19, 117, 97, .12);
+  transform: translateY(-1px);
+  outline: none;
+}
+.pIcon.soft { background: #e5f3ed; color: #0f735d; }
+.pStatus.soon { color: #8a5a12; background: #fdf4e3; }
+.dshUnavailable { text-align: center; padding: 8px 4px 2px; }
+.dshUnavailableIcon {
+  width: 58px; height: 58px; margin: 0 auto 14px;
+  border-radius: 17px; display: grid; place-items: center;
+  color: #0f735d; background: linear-gradient(135deg, #e5f3ed, #f3faf7);
+  border: 1px solid #cfe6dd;
+}
+.dshUnavailable h3 { margin: 0 0 10px; font-size: 17px; color: #1d2f27; }
+.dshUnavailable p { margin: 0 0 10px; font-size: 13px; line-height: 1.75; color: #4f6158; }
+.dshUnavailable .hint { color: #7d8b84; font-size: 12px; margin-bottom: 16px; }
