@@ -156,7 +156,7 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
         <p class="hint">审核注册、禁用或启用账号、重新开通工作区容器、重启/停止/启动容器、重置密码。</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>用户</th><th>状态</th><th>端口 / 容器</th><th>最近错误</th><th>操作</th></tr></thead>
+            <thead><tr><th>用户</th><th>账号状态</th><th>端口 / 容器</th><th>容器状态</th><th>最近错误</th><th>操作</th></tr></thead>
             <tbody id="userRows"></tbody>
           </table>
         </div>
@@ -285,6 +285,13 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     var label = STATUS[status] || status || '未知';
     var cls = STATUS[status] ? status : 'disabled';
     return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
+  }
+  function containerBadge(state) {
+    if (state === 'running') return '<span class="badge approved">运行中</span>';
+    if (state === 'stopped') return '<span class="badge disabled">已停止</span>';
+    if (state === 'missing') return '<span class="badge error">未创建</span>';
+    if (state === 'unknown') return '<span class="badge pending">未知</span>';
+    return '<span class="hint">—</span>';
   }
   function roleBadge(role) {
     var cls = role === 'admin' ? 'role-admin' : 'role-user';
@@ -444,10 +451,11 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
         '<td><strong>' + esc(u.name) + '</strong><br>' + roleBadge(u.role) + '</td>' +
         '<td>' + badge(u.status) + '</td>' +
         '<td>' + (u.tenant_port ? esc(u.tenant_port) : '—') + '<br><small>' + esc(u.container_name || '') + '</small></td>' +
+        '<td>' + containerBadge(u.containerState) + (u.lastActiveAt ? '<br><small>最后活跃 ' + esc(new Date(u.lastActiveAt).toLocaleString()) + '</small>' : '') + '</td>' +
         '<td class="err">' + esc(u.last_error || '') + '</td>' +
         '<td class="actions">' + actionButtons(u) + '</td>' +
         '</tr>';
-    }).join('') || '<tr><td colspan="5">暂无用户</td></tr>';
+    }).join('') || '<tr><td colspan="6">暂无用户</td></tr>';
     var ir = await api('/api/admin/invites');
     if (ir.ok && ir.data.ok) renderInvites(ir.data.invites || []);
     var ar = await api('/api/admin/audit?limit=50');

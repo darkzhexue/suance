@@ -887,7 +887,22 @@ export function createGateway(options = {}) {
       const admin = requireAdmin(req);
 
       if (pathname === '/api/admin/users' && method === 'GET') {
-        return sendJson(res, 200, { ok: true, users: store.listUsers().map(publicUser) });
+        const users = await Promise.all(
+          store.listUsers().map(async (user) => {
+            let containerState = 'none';
+            if (user.tenant_port) {
+              try {
+                const status = await provisioner.tenantStatus(user.name);
+                containerState = !status.exists ? 'missing' : status.running ? 'running' : 'stopped';
+              } catch {
+                containerState = 'unknown';
+              }
+            }
+            const lastActiveAt = Number(store.getSetting('tenant_last_active:' + user.name)) || null;
+            return { ...publicUser(user), containerState, lastActiveAt };
+          }),
+        );
+        return sendJson(res, 200, { ok: true, users });
       }
 
       if (pathname === '/api/admin/users' && method === 'POST') {
