@@ -1,0 +1,18 @@
+[Unit]
+Description=Suance multi-tenant portal and gateway
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=root
+Environment=HOME=/root
+EnvironmentFile=/etc/suance-platform.env
+WorkingDirectory=/opt/suance-platform/current/gateway
+ExecStart=/opt/suance-platform/current/node server.mjs
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

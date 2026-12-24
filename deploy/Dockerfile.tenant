@@ -1,0 +1,12 @@
+FROM suance-node:26
+COPY app/ /app/
+RUN chown -R root:root /app && chmod -R a+rX,go-w /app
+ENV NODE_ENV=production \
+    DATA_DIR=/data \
+    HOST=0.0.0.0 \
+    PORT=3867 \
+    HOME=/data \
+    NODE_OPTIONS=--max-old-space-size=192
+USER 1000:1000
+EXPOSE 3867
+CMD ["node", "server.mjs"]

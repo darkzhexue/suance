@@ -1,0 +1,6 @@
+# compute-hub begin
+redir /compute /compute/ 308
+handle_path /compute/* {
+    reverse_proxy 127.0.0.1:3867
+}
+# compute-hub end

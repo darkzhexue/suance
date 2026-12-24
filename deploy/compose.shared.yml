@@ -1,0 +1,60 @@
+services:
+  library-service:
+    image: suance-library:latest
+    container_name: suance-library
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4101:4101"
+    environment:
+      PORT: "4101"
+      DATA_DIR: /data
+      SERVICE_TOKEN: ${SHARED_SERVICE_TOKEN}
+      ADMIN_TOKEN: ${SHARED_ADMIN_TOKEN}
+      NODE_ENV: production
+    volumes:
+      - /var/lib/suance/shared/library:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      - suance-net
+
+  docs-service:
+    image: suance-docs:latest
+    container_name: suance-docs
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4102:4102"
+    environment:
+      PORT: "4102"
+      DATA_DIR: /data
+      SERVICE_TOKEN: ${SHARED_SERVICE_TOKEN}
+      ADMIN_TOKEN: ${SHARED_ADMIN_TOKEN}
+      NODE_ENV: production
+    volumes:
+      - /var/lib/suance/shared/docs:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      - suance-net
+
+networks:
+  suance-net:
+    external: true

@@ -1,0 +1,8 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates libstdc++6 libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+COPY node /usr/local/bin/node
+RUN chmod 0755 /usr/local/bin/node && node -v
+WORKDIR /app

@@ -1,0 +1,11 @@
+FROM suance-node:26
+COPY service/ /app/
+RUN mkdir -p /data && chown 1000:1000 /data
+ENV NODE_ENV=production \
+    DATA_DIR=/data \
+    HOST=0.0.0.0 \
+    PORT=4101 \
+    HOME=/tmp
+USER 1000:1000
+EXPOSE 4101
+CMD ["node", "server.mjs"]

@@ -1,0 +1,14 @@
+{
+  "name": "suance-shared-seed",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Import legacy compute-studio hub.db docs/sources into shared library-service and docs-service",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "import": "node import-legacy.mjs"
+  }
+}

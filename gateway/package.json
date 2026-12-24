@@ -1,0 +1,19 @@
+{
+  "name": "suance-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "算策（compute-studio）多租户网关、门户与租户开通服务（零依赖，Node 26 ESM）",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "suance-gateway": "./server.mjs",
+    "suance-gateway-cli": "./cli.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "cli": "node cli.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

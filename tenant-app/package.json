@@ -1,0 +1,48 @@
+{
+  "name": "compute-studio",
+  "version": "2.4.0",
+  "description": "计算产品行销与政企商机工作台",
+  "main": "server.mjs",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node --env-file-if-exists=.env server.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-skill-filesystem": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.3",
+    "cheerio": "1.2.0",
+    "docx": "9.17.0",
+    "dompurify": "3.5.1",
+    "dsh-plugin-catalog": "2026.1222.39042",
+    "exceljs": "4.4.0",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "fast-xml-parser": "5.12.1",
+    "helmet": "9.0.0",
+    "jszip": "3.10.2",
+    "lucide-static": "1.94.0",
+    "marked": "18.4.2",
+    "pdfjs-dist": "6.5.438",
+    "pptxgenjs": "4.0.1"
+  },
+  "engines": {
+    "node": ">=24.14.0"
+  }
+}

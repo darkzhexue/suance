@@ -1,0 +1,27 @@
+[Unit]
+Description=Compute Hub for product marketing
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/compute-hub/current
+EnvironmentFile=/etc/compute-hub.env
+ExecStart=/opt/compute-hub/current/node --max-old-space-size=320 server.mjs
+StateDirectory=compute-hub
+StateDirectoryMode=0700
+Environment=DATA_DIR=/var/lib/compute-hub NODE_ENV=production
+Restart=on-failure
+RestartSec=5
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=700M
+CPUQuota=125%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
