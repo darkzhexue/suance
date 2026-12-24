@@ -249,6 +249,8 @@ export function createStudio({
   }
   async function open(o = {}) {
     if (visible && blocked()) return
+    const marketUnavailable = o.panel === 'market'
+    if (marketUnavailable) o = { ...o, panel: '' }
     const scrollTop = o.id ? $('.railBody')?.scrollTop || 0 : 0
     const threadScrollTop = o.id ? $('#threadList')?.scrollTop || 0 : 0
     close()
@@ -291,6 +293,7 @@ export function createStudio({
     deal = o.deal || t?.deal || doc?.deal || ''
     text = o.text || sessionStorage.getItem(draftKey()) || ''
     draw({ scrollTop, threadScrollTop })
+    if (marketUnavailable) showMarketUnavailable()
     if (t?.running) watch(t.id)
   }
   const draftKey = () => 'draft.' + get().space + '.' + (thread?.id || 'new')
@@ -319,7 +322,7 @@ export function createStudio({
     ${cmd('search', '搜索对话', 'search', '', 'railItem')}
     <div class="railLabel">DSH</div>
     ${cmd('panel', '插件管理', 'plug', 'plugins', 'railItem' + (panel === 'plugins' ? ' on' : ''))}
-    ${cmd('panel', '插件市场', 'store', 'market', 'railItem' + (panel === 'market' ? ' on' : ''))}
+    ${cmd('dshMarketNotice', '插件市场', 'store', '', 'railItem')}
     ${cmd('more', '更多', 'ellipsis', '', 'railItem')}
     <div class="railLabel">工作空间</div>
     ${get().role === 'admin' && get().portalUrl ? cmd('portal', '管理门户', 'shield-check', '', 'railItem') : ''}
@@ -328,8 +331,15 @@ export function createStudio({
     <div id="threadList">${historyList()}</div></div>
     <div class="mine"><div class="profile">${esc(Array.from(user || '行')[0].toUpperCase())}</div><button data-do="nav" data-val="settings"><strong>${esc(user || '行销经理')}</strong><small>${user ? '政企业务 · 计算' : '华为计算 · 政企业务'}</small></button>${ic('nav', 'settings', '系统设置', 'settings')}${get().login || get().gateway ? ic('logoff', 'log-out', '退出登录') : ''}</div></aside>`
   }
+  function showMarketUnavailable() {
+    return pop(
+      'DSH Market',
+      `<div class="dshUnavailable"><div class="dshUnavailableIcon">${icon('store', 30)}</div><h3>DSH Market 现阶段暂不可用</h3><p>目前算策还不能直接安装原生 DSH 社区插件包，插件市场目录暂不开放。后续接入真实插件安装能力后会开放。</p><p class="hint">现在仍可使用“插件管理 → 安装自定义插件”，或在对话里让算策生成单文件插件。</p><div class="pModalActs"><button class="pBtn primary" data-do="dismiss">${icon('check', 15)}知道了</button></div></div>`,
+    )
+  }
   async function openPanel(name) {
     if (blocked()) return
+    if (name === 'market') return showMarketUnavailable()
     if (thread?.id) lastChat = thread.id
     if (!visible) return open({ panel: name })
     panel = name || ''
@@ -397,7 +407,7 @@ export function createStudio({
       <section class="pSection"><div class="pSectionTitle">${icon('package', 17)}<b>已安装插件</b><span class="pCount">${list.length}</span></div>
       ${list.length
         ? `<div class="pGrid">${list.map(pluginCard).join('')}</div>`
-        : `<div class="pEmpty">${icon('puzzle', 30)}<p>还没有安装算策插件。可以浏览 DSH Market 社区目录，或在这里安装自定义插件 / 让算策在对话里写一个。</p><div class="pEmptyActs"><button class="pBtn" data-do="panel" data-val="market">${icon('store', 16)}浏览 DSH Market</button><button class="pBtn primary" data-do="pluginInstallOpen">${icon('plus', 16)}安装自定义插件</button><button class="pBtn" data-do="pluginCreate">${icon('sparkles', 16)}让算策写插件</button></div></div>`}
+        : `<div class="pEmpty">${icon('puzzle', 30)}<p>还没有安装算策插件。可以浏览 DSH Market 社区目录，或在这里安装自定义插件 / 让算策在对话里写一个。</p><div class="pEmptyActs"><button class="pBtn" data-do="dshMarketNotice">${icon('store', 16)}DSH Market（暂不可用）</button><button class="pBtn primary" data-do="pluginInstallOpen">${icon('plus', 16)}安装自定义插件</button><button class="pBtn" data-do="pluginCreate">${icon('sparkles', 16)}让算策写插件</button></div></div>`}
       </section>
       <section class="pSection"><div class="pSectionTitle">${icon('blocks', 17)}<b>随算策提供的 DSH 组件</b></div>
       <div class="pGrid">${builtinComponents().map((b) => `<article class="pCard builtin"><div class="pCardHead"><b class="pIcon ok">${icon('check', 17)}</b><div class="pMeta"><h3>${esc(b.name)}</h3><small>${esc(b.desc)}</small></div><span class="pStatus ok">${icon('circle-check', 14)}运行中</span></div><div class="pActs"><span class="pTag">${esc(b.tag)}</span></div></article>`).join('')}</div></section>
@@ -1300,7 +1310,7 @@ export default {
           '更多',
           `<div class="moreMenu">
             ${cmd('panel', '插件管理', 'plug', 'plugins', 'moreItem')}
-            ${cmd('panel', '插件市场', 'store', 'market', 'moreItem')}
+            ${cmd('dshMarketNotice', '插件市场', 'store', '', 'moreItem')}
             ${cmd('pluginCreate', '创建你的插件', 'sparkles', '', 'moreItem')}
             ${cmd('nav', '技能管理', 'blocks', 'skills', 'moreItem')}
             ${cmd('nav', '系统设置', 'settings', 'settings', 'moreItem')}
@@ -1336,10 +1346,7 @@ export default {
         return draw({ keepMenu: true })
       }
       case 'dshMarketNotice':
-        return pop(
-          'DSH Market',
-          `<div class="dshUnavailable"><div class="dshUnavailableIcon">${icon('store', 30)}</div><h3>DSH Market 现阶段暂不可用</h3><p>目前算策还不能直接安装原生 DSH 社区插件包，这里先保留 DSH Market 展示卡片供查看。后续接入真实插件安装能力后会开放。</p><p class="hint">现在仍可使用“插件管理 → 安装自定义插件”，或在对话里让算策生成单文件插件。</p><div class="pModalActs"><button class="pBtn primary" data-do="dismiss">${icon('check', 15)}知道了</button></div></div>`,
-        )
+        return showMarketUnavailable()
       case 'pluginRemove': {
         if (!confirm('卸载插件「' + id + '」？卸载后它注册的工具会立即从对话中移除。')) return
         await api('plugins/remove', { name: id })
