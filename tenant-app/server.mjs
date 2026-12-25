@@ -14,6 +14,7 @@ import { createSharedFeed, SHARED_READONLY, isSharedId } from './lib/shared.mjs'
 import { bootstrap } from './harness.mjs'
 import { day, demos, stages, products, check, str, validateProduct, validateDeal } from './lib/logic.mjs'
 import { domains, publicUrl, parsePublic } from './lib/research.mjs'
+import { webUrl } from './lib/public-network.mjs'
 import { dshMarketMeta, dshMarketSearch, dshMarketPlugin } from './lib/dsh-market.mjs'
 import {
   DEFAULT_MODEL,
@@ -440,12 +441,13 @@ app.post('/api/save/:kind', (req, res) => {
   if (kind === 'sources')
     o = {
       title: str(i.title, 180, true),
-      url: publicUrl(i.url).href,
+      url: webUrl(i.url).href,
       excerpt: str(i.excerpt || '', 10000),
       hash: str(i.hash || '', 64),
       date: day(),
       edition: str(i.edition || '', 100),
       product: str(i.product || '', 80),
+      origin: ['chat', 'manual', 'capture'].includes(i.origin) ? i.origin : '',
     }
   res.json(save(s, kind, o, old?.id))
 })

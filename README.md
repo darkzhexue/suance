@@ -14,6 +14,8 @@
 - **文档工作台**：Markdown 编辑、版本历史、差异对比、PPT/Word/Excel/Markdown 导出、PPT 商务版式（行动标题、图表、时间线、卡片、讲者备注）。
 - **业务工具**：产品库与配置/对比计算、政企商机跟进、资料采集与检索。
 - **联网检索与 Ultra 长程模式**：优先使用 DeepSeek 原厂 Search API（直接复用模型 API Key），失败时回退 Brave / Bing / 360。普通模式按需检索并设 30 次调用/8 个检索轮次的安全熔断；**Ultra 模式**取消模型步数、工具调用与联网检索次数上限，适合多阶段长程任务，并有专属说明与样式。
+- **资料库收录工具**：对话中可用 `save_source` 把检索到的权威资料（官方规格、性能基线、价格/政策、原文摘录）直接写入租户资料库；同一 URL 再次保存会更新已有卡片，不占用长期记忆，随后可在资料库页面、对话引用和 `library_search` 中检索。
+- **动态网页浏览器兜底**：`open_source` 先做静态 HTTP/PDF 提取；正文过少、SPA 空壳或来源站 403 时自动调用共享 `browser-service`，用无头 Chrome 渲染后提取可见正文。每个渲染请求单独启动 Chromium 进程、用完立即关闭释放，不同对话不共享进程/Cookie；未配置浏览器服务时保持原静态路径。
 - **自动上下文压缩**：接入官方 DSH `dsh-token-meter` + `dsh-compaction-basic`，上下文达到窗口 60% 自动摘要较早历史并保留近期对话，压缩请求计入账单。
 - **账单**：每条回答下方显示本次 tokens（M）与 DeepSeek 官方标价估算人民币，对话末尾显示累计；按高峰/空闲时段计价（缓存命中/未命中/输出）。
 - **共享文档库**：租户可在文档画布或文档中心把自有文档发布到共享文档库，其他租户只读可见并可复制为草稿；管理员可在门户查看所有租户的本地文档与共享文档库，并可删除共享文档。
@@ -31,6 +33,7 @@ gateway/                 零依赖多租户网关、门户、CLI 与测试（Nod
 shared/
   docs-service/          共享文档库服务（SQLite，版本历史，读/管理 API）
   library-service/       共享资料库服务（SQLite，读/管理 API）
+  browser-service/       动态网页无头浏览器渲染兜底（每次请求独立 Chromium 进程）
 tenant-app/              单用户容器版算策应用（Express + DSH 内核 + 前端）
   server.mjs             HTTP 服务、鉴权、状态接口、文档/对话
   lib/                   模型、流式对话、检索、附件、文档生成、共享 feed 等
@@ -80,12 +83,18 @@ cd tenant-app && npm ci --ignore-scripts --omit=dev
 `deploy/build-images.sh` 会构建共享服务与租户镜像：
 
 ```bash
+# 浏览器服务依赖（playwright-core；生产可放在持久目录复用）
+mkdir -p /opt/suance-platform/browser-deps
+cp shared/browser-service/package*.json /opt/suance-platform/browser-deps/
+(cd /opt/suance-platform/browser-deps && npm ci --omit=dev --ignore-scripts)
 # 服务器上或任意 Linux 机器上，REL_DIR 指向仓库根目录
 BUILD_ROOT=/tmp/suance-build NODE_MODULES_DIR=$PWD/tenant-app/node_modules \
+  BROWSER_NODE_MODULES_DIR=/opt/suance-platform/browser-deps/node_modules \
   bash deploy/build-images.sh "$PWD" latest
 ```
 
-脚本产出 `suance-tenant:latest`、`suance-library:latest`、`suance-docs:latest`。
+脚本产出 `suance-tenant:latest`、`suance-library:latest`、`suance-docs:latest`、`suance-browser:latest`。
+浏览器镜像基于 `suance-node:26` 并安装 Google Chrome，体积约 1.5GB；`BROWSER_NODE_MODULES_DIR` 未设置时回退到 `shared/browser-service/node_modules`。
 生产环境可用 `BUILD_ROOT=/opt/suance-platform`（默认值）。
 
 ### 3. 配置环境变量
@@ -108,6 +117,7 @@ cd deploy
 docker compose --env-file /etc/suance-platform.env -f compose.shared.yml up -d
 curl -sS http://127.0.0.1:4101/healthz
 curl -sS http://127.0.0.1:4102/healthz
+curl -sS http://127.0.0.1:4103/healthz
 ```
 
 数据卷默认在 `/var/lib/suance/shared/library` 与 `/var/lib/suance/shared/docs`，请纳入备份。
@@ -153,7 +163,8 @@ sudo bash -c 'set -a; . /etc/suance-platform.env; set +a; exec node cli.mjs repr
 
 ## 安全与运维注意事项
 
-- 网关默认只监听回环地址；不要把 3100、4101、4102 或租户端口直接暴露公网。
+- 网关默认只监听回环地址；不要把 3100、4101、4102、4103 或租户端口直接暴露公网。
+- `browser-service` 无数据卷、只读根文件系统、`cap_drop ALL`、默认 640m 内存 / 256 pids，每次请求单独启动 Chromium 并在返回前关闭；主文档、跳转和子资源都做公网 IPv4 校验，拒绝内网、回环、元数据地址与 `file://`，不携带登录态。
 - `GATEWAY_AUTH_SECRET`、`SHARED_SERVICE_TOKEN`、`SHARED_ADMIN_TOKEN`、管理员密码不要进入 Git、日志或客户端。
 - 每个租户的 `DATA_DIR/provider.json` 保存用户自己的模型 Key，权限 600；备份同等级保护。
 - 租户容器只读根文件系统、非 root、cap-drop ALL、`no-new-privileges`，默认内存 320m / 0.5 CPU / 64 pids；按机器容量调整。

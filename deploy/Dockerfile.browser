@@ -1,0 +1,21 @@
+FROM suance-node:26
+ENV DEBIAN_FRONTEND=noninteractive \
+    NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=4103 \
+    HOME=/tmp \
+    CHROME_PATH=/usr/bin/google-chrome \
+    NODE_OPTIONS=--max-old-space-size=128
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && curl -fsSL -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+ && apt-get install -y --no-install-recommends /tmp/google-chrome.deb \
+ && rm -f /tmp/google-chrome.deb \
+ && rm -rf /var/lib/apt/lists/* \
+ && google-chrome --version
+COPY service/ /app/
+WORKDIR /app
+RUN chown -R root:root /app && chmod -R a+rX,go-w /app
+USER 1000:1000
+EXPOSE 4103
+CMD ["node", "server.mjs"]

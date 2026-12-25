@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+
+test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长期记忆且可被 library_search 检索', { timeout: 40000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'save-source-'))
+  const key = randomUUID()
+  const wire = []
+  const scripts = []
+  const model = createServer(async (req, res) => {
+    let raw = ''
+    for await (const part of req) raw += part
+    const body = JSON.parse(raw)
+    wire.push(body)
+    const next = scripts.shift() || { text: '完成' }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const send = (delta, finish_reason) =>
+      res.write('data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n')
+    if (next.tool) {
+      send(
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'call_' + wire.length,
+              function: { name: next.tool, arguments: JSON.stringify(next.args) },
+            },
+          ],
+        },
+        'tool_calls',
+      )
+    } else {
+      send({ content: next.text }, 'stop')
+    }
+    res.end('data: [DONE]\n\n')
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  const free = createServer().listen(0, '127.0.0.1')
+  await once(free, 'listening')
+  const port = free.address().port
+  free.close()
+  const url = 'http://127.0.0.1:' + port + '/api/'
+  let proc
+  proc = spawn(process.execPath, ['server.mjs'], {
+    windowsHide: true,
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      APP_PASSWORD: '',
+      APP_PASSWORD_HASHES: '',
+      STUDIO_TEST: '1',
+      DATA_DIR: dir,
+      PORT: String(port),
+      DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + model.address().port,
+      DEEPSEEK_MODEL: 'deepseek-flash',
+      DEEPSEEK_API_KEY: key,
+      DEEPSEEK_MODEL_PROFILES: '',
+      DEEPSEEK_GATEWAY_THINKING: '',
+      BRAVE_SEARCH_API_KEY: '',
+    },
+  })
+  proc.stderr.on('data', (d) => console.log(d.toString().slice(0, 300)))
+  await once(proc.stdout, 'data')
+  t.after(async () => {
+    if (proc?.exitCode === null) {
+      const exited = once(proc, 'exit')
+      proc.kill()
+      await exited
+    }
+    model.closeAllConnections()
+    model.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+  })
+  const api = async (path, body) => {
+    const r = await fetch(url + path, {
+      headers: { 'X-Compute': '1', 'Content-Type': 'application/json' },
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const data = await r.json()
+    assert.equal(r.status, 200, JSON.stringify(data).slice(0, 300))
+    return data
+  }
+  const done = async (id) => {
+    const r = await (await fetch(url + 'studio/watch/' + id)).text()
+    return JSON.parse(r.trim().split('\n').at(-1).slice(6)).v
+  }
+
+  scripts.push(
+    {
+      tool: 'save_source',
+      args: {
+        title: 'Atlas 950 官方规格与性能基线',
+        url: 'https://github.com/vllm-project/vllm-ascend/releases/tag/v0.9.0#bench',
+        excerpt:
+          'DeepSeek-V4.1-Flash 在 950DT 上单卡 decode 7,409 tokens/s、prefill 26,030 tokens/s；64 卡 SuperPoD，2026-12-14。',
+        edition: 'vLLM-Ascend 官方发布说明 · 2026-12-14',
+      },
+    },
+    { tool: 'library_search', args: { query: 'Atlas' } },
+    { text: '已收录到资料库' },
+  )
+  let run = await api('studio/run', { text: '把性能基线写进资料库', mode: 'agent', web: false })
+  let thread = await done(run.id)
+  let answer = thread.messages.at(-1)
+  assert.equal(answer.error, undefined)
+  assert.equal(answer.text, '已收录到资料库')
+  const saveStep = answer.steps.find((s) => s.name === 'save_source')
+  assert.ok(saveStep && saveStep.ok, JSON.stringify(saveStep))
+  assert.match(saveStep.preview, /已收录到资料库/)
+  const searchStep = answer.steps.find((s) => s.name === 'library_search')
+  assert.ok(searchStep && searchStep.ok)
+  assert.match(searchStep.preview, /Atlas 950 官方规格与性能基线/)
+  assert.equal(answer.refs.some((r) => r.url === 'https://github.com/vllm-project/vllm-ascend/releases/tag/v0.9.0'), true)
+
+  let state = await api('state')
+  let saved = state.sources.find((s) => s.url.includes('vllm-ascend/releases/tag/v0.9.0'))
+  assert.ok(saved, 'source should be in 资料库')
+  assert.equal(saved.title, 'Atlas 950 官方规格与性能基线')
+  assert.equal(saved.origin, 'chat')
+  assert.equal(saved.edition, 'vLLM-Ascend 官方发布说明 · 2026-12-14')
+  assert.equal(saved.hash, '')
+  assert.match(saved.excerpt, /7,409 tokens\/s/)
+  assert.equal(saved.version, 1)
+  assert.equal(existsSync(join(dir, 'memory.md')), false, 'save_source must not write long-term memory')
+
+  // Saving the same URL updates the existing card by URL instead of duplicating it.
+  scripts.push(
+    {
+      tool: 'save_source',
+      args: {
+        title: 'Atlas 950 官方规格与性能基线（更新）',
+        url: 'https://github.com/vllm-project/vllm-ascend/releases/tag/v0.9.0',
+        excerpt: '更新后的数据：decode 7,409 tokens/s，prefill 26,030 tokens/s。',
+        edition: 'vLLM-Ascend · 2026-12-14',
+      },
+    },
+    { text: '已更新资料库' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '更新刚才那条来源', mode: 'agent', web: false })
+  thread = await done(run.id)
+  state = await api('state')
+  const matches = state.sources.filter((s) => s.url.includes('vllm-ascend/releases/tag/v0.9.0'))
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0].id, saved.id)
+  assert.equal(matches[0].version, 2)
+  assert.match(matches[0].excerpt, /更新后的数据/)
+  assert.equal(matches[0].title, 'Atlas 950 官方规格与性能基线（更新）')
+  assert.equal(existsSync(join(dir, 'memory.md')), false)
+
+  // Invalid or private URLs are rejected with a clear validation message.
+  scripts.push(
+    {
+      tool: 'save_source',
+      args: { title: '内网地址', url: 'http://127.0.0.1/private', excerpt: '不应收录' },
+    },
+    { text: '地址无效' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '尝试保存错误地址', mode: 'agent', web: false })
+  thread = await done(run.id)
+  answer = thread.messages.at(-1)
+  const badStep = answer.steps.find((s) => s.name === 'save_source')
+  assert.equal(badStep.ok, false)
+  assert.match(badStep.preview, /公开网站/)
+  state = await api('state')
+  assert.equal(state.sources.some((s) => s.url.includes('127.0.0.1')), false)
+
+  // Manual/API source saves also accept general public HTTPS sources now.
+  const added = await api('save/sources', {
+    title: 'GitHub 公开资料',
+    url: 'https://github.com/example/repo',
+    excerpt: '公开摘录',
+    edition: 'GitHub',
+  })
+  assert.equal(added.url, 'https://github.com/example/repo')
+  const rejected = await fetch(url + 'save/sources', {
+    headers: { 'X-Compute': '1', 'Content-Type': 'application/json' },
+    method: 'POST',
+    body: JSON.stringify({ title: '内网', url: 'https://127.0.0.1/x', excerpt: 'x' }),
+  })
+  assert.equal(rejected.status, 400)
+})

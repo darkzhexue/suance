@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { webUrl, publicAddress } from '../lib/public-network.mjs'
-import { lookup, parsePublic, searchRequest, publicUrl } from '../lib/research.mjs'
+import { lookup, parsePublic, searchRequest, publicUrl, extractWeb } from '../lib/research.mjs'
 import { thinkingParams, messagesOf } from '../lib/stream.mjs'
 import { instruction } from '../plugins/studio.mjs'
 import { createSearchGuard } from '../lib/search-guard.mjs'
@@ -283,4 +283,93 @@ test('PPT 专属提示词只注入 PPT 任务，不影响 Word', async () => {
   assert.match(byQuestion, /本轮交付物是商务演示 PPT/)
   const byDoc = await instruction({ ...base, doc: deckMock }, '')
   assert.match(byDoc, /本轮交付物是商务演示 PPT/)
+})
+
+test('open_source 动态页与 403 自动回退浏览器渲染，正文充足时静态优先', async () => {
+  const signal = new AbortController().signal
+  let rendered = 0
+  const richHtml =
+    '<html><title>静态页</title><main>' +
+    'DeepSeek API 价格：每百万 tokens 输入 2 元，输出 8 元，缓存命中 0.2 元。'.repeat(16) +
+    '</main></html>'
+  const rich = await extractWeb({ url: 'https://example.com/rich', query: 'DeepSeek 价格' }, signal, {
+    request: async () => new Response(richHtml, { headers: { 'Content-Type': 'text/html' } }),
+    render: async () => {
+      rendered++
+      throw Error('should not render')
+    },
+  })
+  assert.equal(rich.mode, 'public-web')
+  assert.equal(rendered, 0)
+
+  // A short static page without scripts (similar to example.com) stays on the static path.
+  const shortHtml =
+    '<html><title>短静态页</title><body><h1>Example Domain</h1><p>' +
+    'This domain is for use in illustrative examples in documents. '.repeat(3) +
+    '</p></body></html>'
+  const short = await extractWeb({ url: 'https://example.com/short', query: 'Example' }, signal, {
+    request: async () => new Response(shortHtml, { headers: { 'Content-Type': 'text/html' } }),
+    render: async () => {
+      rendered++
+      throw Error('short static page should not render')
+    },
+  })
+  assert.equal(short.mode, 'public-web')
+  assert.equal(short.kind, 'html')
+  assert.equal(rendered, 0)
+
+  // Thin scripted HTML passes the static byte threshold but is clearly a JS shell; render it.
+  const thinShell =
+    '<html><title>App Shell</title><body><div id="root">正在加载应用，请稍候。</div>' +
+    '<p>' + '页面由客户端脚本动态生成，静态内容仅为占位提示。'.repeat(6) + '</p>' +
+    '<script src="/app.js"></script></body></html>'
+  const thinOut = await extractWeb({ url: 'https://example.com/thin', query: '价格' }, signal, {
+    request: async () => new Response(thinShell, { headers: { 'Content-Type': 'text/html' } }),
+    render: async (url) => {
+      rendered++
+      return { url, title: '薄壳渲染', text: '动态渲染后的价格正文。'.repeat(30) }
+    },
+  })
+  assert.equal(thinOut.mode, 'rendered-web')
+  assert.equal(rendered, 1)
+
+  const shell =
+    '<html><title>App</title><body><div id="root"></div><script src="/app.js"></script></body></html>'
+  const renderedText = 'DeepSeek API 最新价格：每百万输入 tokens 2 元，输出 8 元。'.repeat(14)
+  const out = await extractWeb({ url: 'https://example.com/app', query: 'DeepSeek 价格' }, signal, {
+    request: async () => new Response(shell, { headers: { 'Content-Type': 'text/html' } }),
+    render: async (url, opts) => {
+      rendered++
+      assert.equal(url, 'https://example.com/app')
+      assert.equal(opts.conversationId, 'conv-1')
+      return { url, title: '动态页', text: renderedText }
+    },
+    conversationId: 'conv-1',
+  })
+  assert.equal(rendered, 2)
+  assert.equal(out.mode, 'rendered-web')
+  assert.equal(out.renderer, 'chromium')
+  assert.equal(out.title, '动态页')
+  assert.match(out.excerpt, /每百万输入 tokens 2 元/)
+  assert.equal(out.textLength, renderedText.length)
+
+  const out403 = await extractWeb({ url: 'https://example.com/blocked', query: '价格' }, signal, {
+    request: async () => new Response('', { status: 403 }),
+    render: async (url) => {
+      rendered++
+      return { url, title: '403 页面', text: '公开报价为每百万 tokens 2 元。'.repeat(20) }
+    },
+  })
+  assert.equal(out403.mode, 'rendered-web')
+  assert.equal(rendered, 3)
+
+  await assert.rejects(
+    extractWeb({ url: 'https://example.com/app2', query: '价格' }, signal, {
+      request: async () => new Response(shell, { headers: { 'Content-Type': 'text/html' } }),
+      render: async () => {
+        throw Error('页面需要登录或人机验证，自动浏览器无法读取')
+      },
+    }),
+    /校验：页面需要登录或人机验证/,
+  )
 })

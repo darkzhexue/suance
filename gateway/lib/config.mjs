@@ -92,6 +92,7 @@ export function loadConfig(env = process.env) {
     sharedLibraryUrl: String(env.SHARED_LIBRARY_URL || 'http://127.0.0.1:4101'),
     sharedDocsUrl: String(env.SHARED_DOCS_URL || 'http://127.0.0.1:4102'),
     sharedDocsAdminUrl: String(env.SHARED_DOCS_ADMIN_URL || 'http://127.0.0.1:4102'),
+    sharedBrowserUrl: String(env.SHARED_BROWSER_URL || 'http://suance-browser:4103'),
     sharedServiceToken: String(env.SHARED_SERVICE_TOKEN || ''),
     sharedAdminToken: String(env.SHARED_ADMIN_TOKEN || ''),
     tenantUid: intValue(env.TENANT_UID, 1000),

@@ -444,7 +444,7 @@ function sourcesPage() {
   return (
     page(
       '资料库',
-      '检索厂商文档，提取公开网页与 PDF 中的规格证据。',
+      '检索厂商文档，提取公开网页与 PDF 中的规格证据；也可在对话中让算策把检索到的权威资料收录到这里。',
       btn('采集链接', 'capture', 'plus', 'primary'),
     ) +
     `<section class="panel pad"><form id="webForm" class="filters">
@@ -1024,7 +1024,7 @@ async function click(a, id, el) {
       if (!d) return say('资料不存在或已更新')
       return pop(
         d.title,
-        `${link(d.url, '打开原文')}<p>${esc(d.edition || (d.shared ? hostOf(d.url) : ''))} · ${esc(d.date)}${d.shared ? ' · 共享资料 · 只读' : ''}</p><pre>${esc(d.excerpt || '')}</pre><small>${d.shared ? '共享资料只读，可整理为自己的本地草稿' : d.hash ? 'SHA-256 ' + esc(d.hash) : '手动录入'}</small>${actions(d.shared ? '' : btn('删除', 'remove', '', 'danger', 'sources/' + d.id), btn('整理成文', 'fromSource', 'file-text', 'primary', id))}`,
+        `${link(d.url, '打开原文')}<p>${esc(d.edition || (d.shared ? hostOf(d.url) : ''))} · ${esc(d.date)}${d.shared ? ' · 共享资料 · 只读' : ''}</p><pre>${esc(d.excerpt || '')}</pre><small>${d.shared ? '共享资料只读，可整理为自己的本地草稿' : d.hash ? 'SHA-256 ' + esc(d.hash) : d.origin === 'chat' ? '对话收录 · 可在对话中用 library_search 引用' : '手动录入'}</small>${actions(d.shared ? '' : btn('删除', 'remove', '', 'danger', 'sources/' + d.id), btn('整理成文', 'fromSource', 'file-text', 'primary', id))}`,
         true,
       )
     }

@@ -1,4 +1,4 @@
-# 共享服务（library-service / docs-service）
+# 共享服务（library-service / docs-service / browser-service）
 
 多租户「算策」部署里，各租户容器各用自己的私有数据卷运行 compute-studio。共享资料**不能**做成一个大家共同挂载、共同写入的 SQLite 文件；改成两个独立服务，各自持有自己的 SQLite 数据库（以及可选的附件目录），在 Docker 内网通过 HTTP 提供读写接口，租户容器只做客户端。
 
@@ -13,6 +13,7 @@ tenant container ──HTTP──> library-service  (PORT 4101, DATA_DIR/library
 
 - `library-service/` — 共享研究资料库（`sources` 风格条目 + 版本审计）
 - `docs-service/` — 共享已发布文档库（`docs` + 每次发布的 `doc_versions`）
+- `browser-service/` — 动态网页渲染兜底（`playwright-core` + 系统 Chrome；每次渲染请求独立 Chromium 进程，用完释放）；详见 `browser-service/README.md`
 - `../seed/` — 旧版 `hub.db` 导入脚本与测试
 
 ## 通用约定

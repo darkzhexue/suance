@@ -178,6 +178,7 @@ test('gateway: registration approval, provisioning, proxy, admin and security', 
     `SHARED_LIBRARY_URL=${gw.config.sharedLibraryUrl}`,
     `SHARED_DOCS_URL=${gw.config.sharedDocsUrl}`,
     `SHARED_SERVICE_TOKEN=${SHARED_TOKEN}`,
+    `BROWSER_SERVICE_URL=${gw.config.sharedBrowserUrl}`,
     'NODE_OPTIONS=--max-old-space-size=192',
   ]) {
     assert.ok(runArgs.includes(pair), `docker run missing env ${pair}`);

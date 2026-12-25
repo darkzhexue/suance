@@ -55,6 +55,37 @@ services:
     networks:
       - suance-net
 
+  browser-service:
+    image: suance-browser:latest
+    container_name: suance-browser
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4103:4103"
+    environment:
+      PORT: "4103"
+      HOST: 0.0.0.0
+      SERVICE_TOKEN: ${SHARED_SERVICE_TOKEN}
+      CHROME_PATH: /usr/bin/google-chrome
+      BROWSER_CONCURRENCY: "1"
+      BROWSER_QUEUE_MAX: "20"
+      BROWSER_QUEUE_TIMEOUT_MS: "15000"
+      BROWSER_TOTAL_TIMEOUT_MS: "30000"
+      NODE_ENV: production
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    shm_size: 128m
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 640m
+    cpus: 0.5
+    pids_limit: 256
+    networks:
+      - suance-net
+
 networks:
   suance-net:
     external: true

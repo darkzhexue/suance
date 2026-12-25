@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'n
 import { zstdDecompressSync } from 'node:zlib'
 import { EventEmitter } from 'node:events'
 import { check, str, validateDeal, stages, day } from './logic.mjs'
+import { webUrl } from './public-network.mjs'
 import { nativePlugin, instruction } from '../plugins/studio.mjs'
 import { attachment } from './attachments.mjs'
 import { renderFile, storyboard } from './publish.mjs'
@@ -441,6 +442,34 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
         const kept = lines.filter((l) => !l.toLowerCase().includes(key))
         writeMemoryLines(kept)
         return { removed: lines.length - kept.length, entries: kept.length }
+      },
+      saveSource(x) {
+        const url = webUrl(x?.url).href
+        const title = str(x?.title, 180, true)
+        const excerpt = str(x?.excerpt, 10000, true)
+        const edition = str(x?.edition || '', 100)
+        const product = str(x?.product || '', 80)
+        check(product === '' || this.products.some((p) => p.id === product), '关联产品不存在')
+        const existing = all(s, 'sources').find(
+          (v) => v && !isSharedId(v.id) && v.url === url,
+        )
+        const saved = save(
+          s,
+          'sources',
+          { title, url, excerpt, hash: '', date: day(), edition, product, origin: 'chat' },
+          existing?.id,
+        )
+        return {
+          ok: true,
+          id: saved.id,
+          title: saved.title,
+          url: saved.url,
+          edition: saved.edition,
+          date: saved.date,
+          product: saved.product,
+          updated: Boolean(existing),
+          message: existing ? '已更新资料库中的同一来源' : '已收录到资料库',
+        }
       },
       get sources() {
         return [...(shared?.current?.().sources || []), ...all(s, 'sources')]

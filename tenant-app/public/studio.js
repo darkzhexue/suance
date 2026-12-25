@@ -1254,6 +1254,7 @@ export default {
       case 'nav':
         if (blocked()) return
         close()
+        await refresh()
         return id === 'tech' ? explain(get().products[0].id) : navigate(id)
       case 'portal':
         if (get().portalUrl) location.href = get().portalUrl

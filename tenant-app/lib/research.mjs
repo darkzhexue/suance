@@ -4,6 +4,7 @@ import { catalogLinks, norm } from '../public/product-model.js'
 import { Worker } from 'node:worker_threads'
 import { createHash } from 'node:crypto'
 import { webUrl, getPublicWeb } from './public-network.mjs'
+import { browserConfigured, renderWithBrowser } from './browser.mjs'
 export const domains = [
   'e.huawei.com',
   'www.huawei.com',
@@ -400,9 +401,92 @@ export async function extract(input, abort) {
   const u = publicUrl(input.url)
   return guardedReference(u) || parsePublic(u, input, abort)
 }
-export async function extractWeb(input, abort) {
+function buildExcerpt(chunks, query, general = true) {
+  const keys = str(query || '', 130)
+    .split(general ? /[\s,，、:：;；|]+/ : /[\s,，]+/)
+    .filter(Boolean)
+  const scored = chunks
+    .map((c) => ({
+      ...c,
+      score:
+        keys.reduce((n, k) => n + (c.text.toLowerCase().includes(k.toLowerCase()) ? 8 : 0), 0) +
+        Number(general
+          ? /价格|费率|计费|生效|price|per million|effective/i.test(c.text) &&
+            keys.some((k) => /价格|费率|计费|price|pricing|token/i.test(k))
+          : /技术规格|规格参数|specifications/i.test(c.text)),
+    }))
+    .sort((a, b) => b.score - a.score)
+  return scored
+    .slice(0, general ? 3 : 5)
+    .map((c) => '【' + c.label + '】' + c.text.slice(0, 850))
+    .join('\n')
+}
+function renderedResult(data, input, original) {
+  let finalUrl = original
+  try {
+    finalUrl = webUrl(data.url || original.href)
+  } catch {}
+  const text = String(data.text || '').trim()
+  const chunks = []
+  for (let i = 0; i < text.length; i += 700)
+    chunks.push({ label: '渲染网页字符 ' + (i + 1), text: text.slice(i, i + 800) })
+  const excerpt = buildExcerpt(chunks, input.query, true)
+  check(excerpt.length > 80, '浏览器渲染后仍未读到足够正文，请换用其他来源')
+  return {
+    url: finalUrl.href,
+    date: day(),
+    title: (text && data.title ? String(data.title) : finalUrl.hostname).slice(0, 180),
+    excerpt,
+    mode: 'rendered-web',
+    sourceType: '浏览器渲染后的公开网页正文，站点质量和口径需复核',
+    links: [],
+    hash: createHash('sha256').update(text).digest('hex'),
+    textLength: text.length,
+    renderer: 'chromium',
+  }
+}
+const BROWSER_FALLBACK_ERROR = /未读到足够正文|来源站返回 HTTP (?:403|406|429|503)\b/
+export async function extractWeb(input, abort, deps = {}) {
   const u = webUrl(input.url)
-  return guardedReference(u) || parsePublic(u, input, abort, null, true)
+  const guarded = guardedReference(u)
+  if (guarded) return guarded
+  const request = deps.request || getPublicWeb
+  const canRender = typeof deps.render === 'function' || browserConfigured()
+  const render = deps.render || renderWithBrowser
+  let staticResult = null,
+    staticError = null
+  try {
+    staticResult = await parsePublic(u, input, abort, null, true, request)
+  } catch (error) {
+    if (abort?.aborted) throw error
+    staticError = error
+  }
+  const thin =
+    staticResult &&
+    staticResult.kind === 'html' &&
+    Number(staticResult.textLength || 0) < 600 &&
+    staticResult.spaRoot === true
+  const shouldTry =
+    canRender &&
+    (thin || (!staticResult && staticError && BROWSER_FALLBACK_ERROR.test(staticError.message)))
+  if (!shouldTry) {
+    if (staticResult) return staticResult
+    throw staticError
+  }
+  try {
+    const rendered = await render(u.href, {
+      query: input.query,
+      conversationId: deps.conversationId || '',
+      signal: abort,
+    })
+    return renderedResult(rendered, input, u)
+  } catch (error) {
+    if (abort?.aborted) throw error
+    if (staticResult) return staticResult
+    const reason = String(error?.message || '').replace(/^校验：/, '').trim()
+    const fallback = String(staticError?.message || '').replace(/^校验：/, '').trim()
+    throw Error('校验：' + (reason || fallback || '网页未能读取') + '，请换用其他来源')
+  }
 }
 export async function parsePublic(u, input, abort, uploaded, general = false, request = getPublicWeb) {
   let r
@@ -433,12 +517,18 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
   if (uploaded) check(buf.subarray(0, 5).toString() === '%PDF-', '文件必须是可读取的 PDF')
   let title = '',
     chunks = [],
-    links = []
+    links = [],
+    kind = 'html',
+    textLength = 0,
+    spaRoot = false
   if (buf.subarray(0, 5).toString() === '%PDF-') {
     chunks = await parsePdf(buf, signal)
+    kind = 'pdf'
     title = input.filename || u.pathname.split('/').pop()
   } else if (general && /text\/(plain|markdown)(?:\s*;|$)/i.test(r.headers.get('content-type') || '')) {
+    kind = 'text'
     const t = buf.toString('utf8').replace(/\r\n/g, '\n').trim().slice(0, 140000)
+    textLength = t.length
     for (let i = 0; i < t.length; i += 720)
       chunks.push({ label: '文本字符 ' + (i + 1), text: t.slice(i, i + 820) })
   } else {
@@ -447,6 +537,9 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
       '仅支持网页、文本和 PDF',
     )
     const $ = load(buf.toString('utf8'))
+    spaRoot = $('#root, #app, #__next, #__nuxt, [data-reactroot]')
+      .toArray()
+      .some((el) => $(el).text().trim().length < 20)
     $('script,style,noscript,header,footer,nav,svg,form').remove()
     title = $('title').first().text().trim()
     if (u.hostname === 'www.hiascend.com' && u.pathname.startsWith('/hardware/')) {
@@ -482,34 +575,22 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
     const main = $('main, article, [role="main"]').first()
     let t = (general && main.text().trim().length > 100 ? main : $('body')).text()
     t = (general ? t.replace(/[ \t\r\f]+/g, ' ').replace(/ *\n+ */g, '\n') : t.replace(/\s+/g, ' ')).trim().slice(0, 140000)
+    kind = 'html'
+    textLength = t.length
     for (let i = 0; i < t.length; i += 700)
       chunks.push({ label: '网页字符 ' + (i + 1), text: t.slice(i, i + 800) })
   }
-  const keys = str(input.query || '', 130)
-    .split(general ? /[\s,，、:：;；|]+/ : /[\s,，]+/)
-    .filter(Boolean)
-  const scored = chunks
-    .map((c) => ({
-      ...c,
-      score:
-        keys.reduce((n, k) => n + (c.text.toLowerCase().includes(k.toLowerCase()) ? 8 : 0), 0) +
-        Number(general
-          ? /价格|费率|计费|生效|price|per million|effective/i.test(c.text) &&
-            keys.some((k) => /价格|费率|计费|price|pricing|token/i.test(k))
-          : /技术规格|规格参数|specifications/i.test(c.text)),
-    }))
-    .sort((a, b) => b.score - a.score)
-  const excerpt = scored
-    .slice(0, general ? 3 : 5)
-    .map((c) => '【' + c.label + '】' + c.text.slice(0, 850))
-    .join('\n')
+  if (!textLength) textLength = chunks.reduce((n, c) => n + String(c.text || '').length, 0)
+  const excerpt = buildExcerpt(chunks, input.query, general)
   check(excerpt.length > 80, '未读到足够正文，请检查登录提示、扫描版或动态页面')
   return {
     url: u.href,
     date: day(),
     title: (title || u.hostname).slice(0, 180),
     excerpt,
-    ...(general ? { mode: 'public-web', sourceType: '公开网页正文，站点质量和口径需复核' } : {}),
+    ...(general
+      ? { mode: 'public-web', sourceType: '公开网页正文，站点质量和口径需复核', kind, textLength, spaRoot }
+      : {}),
     links,
     hash: createHash('sha256').update(buf).digest('hex'),
   }
