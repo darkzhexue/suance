@@ -488,9 +488,33 @@ export async function extractWeb(input, abort, deps = {}) {
     throw Error('校验：' + (reason || fallback || '网页未能读取') + '，请换用其他来源')
   }
 }
-export async function parsePublic(u, input, abort, uploaded, general = false, request = getPublicWeb) {
+// PDF chunks store overlapping windows (step 700, slice 800). Rebuild the page text
+// by taking the non-overlapping prefix of each chunk, separated by page breaks.
+function pdfChunksText(chunks) {
+  let out = ''
+  let label = ''
+  for (const chunk of chunks || []) {
+    const text = String(chunk?.text || '')
+    if (!text) continue
+    if (out && chunk.label !== label) out += '\n\n'
+    label = chunk.label
+    out += text.slice(0, 700)
+  }
+  return out.trim()
+}
+
+async function parsePublicInternal(
+  u,
+  input,
+  abort,
+  uploaded,
+  general = false,
+  request = getPublicWeb,
+  { fullText = false } = {},
+) {
   let r
-  const signal = AbortSignal.any([abort, AbortSignal.timeout(32000)])
+  const timeoutSignal = AbortSignal.timeout(32000)
+  const signal = abort ? AbortSignal.any([abort, timeoutSignal]) : timeoutSignal
   if (!uploaded) {
     for (let j = 0; j < 4; j++) {
       r = await request(u, {
@@ -507,7 +531,7 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
       check(location && j < 3, '跳转次数过多或缺少目标链接')
       u = (general ? webUrl : publicUrl)(new URL(location, u))
       const guarded = guardedReference(u)
-      if (guarded) return guarded
+      if (guarded) return { output: guarded, text: '', kind: 'snapshot', spaRoot: false, guarded: true }
     }
     if (!r.ok) closeBody(r)
     check(r.ok, '来源站返回 HTTP ' + r.status + '，可能需要登录或禁止自动读取')
@@ -515,20 +539,24 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
   const max = (general ? 5 : 12) * 1024 * 1024
   const buf = uploaded || (await bytes(r, max))
   if (uploaded) check(buf.subarray(0, 5).toString() === '%PDF-', '文件必须是可读取的 PDF')
+  const textLimit = fullText ? 200000 : 140000
   let title = '',
     chunks = [],
     links = [],
     kind = 'html',
     textLength = 0,
-    spaRoot = false
+    spaRoot = false,
+    fullTextBody = ''
   if (buf.subarray(0, 5).toString() === '%PDF-') {
     chunks = await parsePdf(buf, signal)
     kind = 'pdf'
     title = input.filename || u.pathname.split('/').pop()
+    fullTextBody = pdfChunksText(chunks).slice(0, textLimit)
   } else if (general && /text\/(plain|markdown)(?:\s*;|$)/i.test(r.headers.get('content-type') || '')) {
     kind = 'text'
-    const t = buf.toString('utf8').replace(/\r\n/g, '\n').trim().slice(0, 140000)
+    const t = buf.toString('utf8').replace(/\r\n/g, '\n').trim().slice(0, textLimit)
     textLength = t.length
+    fullTextBody = t
     for (let i = 0; i < t.length; i += 720)
       chunks.push({ label: '文本字符 ' + (i + 1), text: t.slice(i, i + 820) })
   } else {
@@ -574,9 +602,10 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
     )
     const main = $('main, article, [role="main"]').first()
     let t = (general && main.text().trim().length > 100 ? main : $('body')).text()
-    t = (general ? t.replace(/[ \t\r\f]+/g, ' ').replace(/ *\n+ */g, '\n') : t.replace(/\s+/g, ' ')).trim().slice(0, 140000)
+    t = (general ? t.replace(/[ \t\r\f]+/g, ' ').replace(/ *\n+ */g, '\n') : t.replace(/\s+/g, ' ')).trim().slice(0, textLimit)
     kind = 'html'
     textLength = t.length
+    fullTextBody = t
     for (let i = 0; i < t.length; i += 700)
       chunks.push({ label: '网页字符 ' + (i + 1), text: t.slice(i, i + 800) })
   }
@@ -584,14 +613,123 @@ export async function parsePublic(u, input, abort, uploaded, general = false, re
   const excerpt = buildExcerpt(chunks, input.query, general)
   check(excerpt.length > 80, '未读到足够正文，请检查登录提示、扫描版或动态页面')
   return {
-    url: u.href,
-    date: day(),
-    title: (title || u.hostname).slice(0, 180),
-    excerpt,
-    ...(general
-      ? { mode: 'public-web', sourceType: '公开网页正文，站点质量和口径需复核', kind, textLength, spaRoot }
-      : {}),
-    links,
-    hash: createHash('sha256').update(buf).digest('hex'),
+    output: {
+      url: u.href,
+      date: day(),
+      title: (title || u.hostname).slice(0, 180),
+      excerpt,
+      ...(general
+        ? { mode: 'public-web', sourceType: '公开网页正文，站点质量和口径需复核', kind, textLength, spaRoot }
+        : {}),
+      links,
+      hash: createHash('sha256').update(buf).digest('hex'),
+    },
+    text: fullTextBody,
+    kind,
+    spaRoot,
+    guarded: false,
   }
+}
+
+export async function parsePublic(u, input, abort, uploaded, general = false, request = getPublicWeb) {
+  const parsed = await parsePublicInternal(u, input, abort, uploaded, general, request)
+  return parsed.output
+}
+
+// Fetch a public page/PDF and return its full extracted text (up to 200000 chars) for
+// archiving into the shared library. Static parsing is tried first; dynamic or blocked
+// pages fall back to the browser renderer. The returned shape is archive-specific and
+// never used as an open_source tool result (which keeps the shorter excerpt output).
+export async function archiveWeb(input, abort, deps = {}) {
+  const u = webUrl(input?.url)
+  const request = deps.request || getPublicWeb
+  const canRender = typeof deps.render === 'function' || browserConfigured()
+  const render = deps.render || renderWithBrowser
+  let parsed = null
+  let staticError = null
+  try {
+    parsed = await parsePublicInternal(u, input || {}, abort, null, true, request, { fullText: true })
+    if (parsed.guarded) {
+      staticError = Error('校验：该网址有多个产品页签，无法自动确认具体型号，请换用具体产品链接')
+      parsed = null
+    }
+  } catch (error) {
+    if (abort?.aborted) throw error
+    staticError = error
+  }
+  let staticArchive = null
+  if (parsed) {
+    const text = String(parsed.text || '').slice(0, 200000).trim()
+    if (text) {
+      const output = parsed.output
+      staticArchive = {
+        url: u.href,
+        finalUrl: output.url || u.href,
+        title: output.title || u.hostname,
+        text,
+        textLength: text.length,
+        mode: parsed.kind === 'pdf' ? 'pdf' : 'static',
+        date: output.date || day(),
+      }
+    }
+  }
+  const thin =
+    parsed &&
+    parsed.kind === 'html' &&
+    Number(parsed.output.textLength || 0) < 600 &&
+    parsed.spaRoot === true
+  const shouldTry =
+    canRender &&
+    (thin || (!parsed && staticError && BROWSER_FALLBACK_ERROR.test(staticError.message)))
+  if (!shouldTry) {
+    if (staticArchive) return staticArchive
+    if (staticError) throw staticError
+    throw Error('校验：未读到足够正文，请检查登录提示、扫描版或动态页面')
+  }
+  try {
+    const rendered = await render(u.href, {
+      query: input?.query || '',
+      conversationId: deps.conversationId || '',
+      signal: abort,
+    })
+    let finalUrlObj = u
+    try {
+      finalUrlObj = webUrl(rendered.url || u.href)
+    } catch {}
+    const text = String(rendered.text || '').trim().slice(0, 200000)
+    check(text.length > 0, '浏览器渲染后仍未读到正文，请换用其他来源')
+    return {
+      url: u.href,
+      finalUrl: finalUrlObj.href,
+      title: (rendered.title ? String(rendered.title) : finalUrlObj.hostname || u.hostname).slice(0, 180),
+      text,
+      textLength: text.length,
+      mode: 'rendered-web',
+      date: day(),
+    }
+  } catch (error) {
+    if (abort?.aborted) throw error
+    if (staticArchive) return staticArchive
+    const reason = String(error?.message || '').replace(/^校验：/, '').trim()
+    const fallback = String(staticError?.message || '').replace(/^校验：/, '').trim()
+    throw Error('校验：' + (reason || fallback || '网页未能读取') + '，请换用其他来源')
+  }
+}
+
+/** Build the archived Markdown document stored as a shared source's `content`. */
+export function archiveToMarkdown(archive, source = {}) {
+  const url = String(archive?.url || source?.url || '').trim()
+  let host = ''
+  try {
+    host = new URL(url).hostname
+  } catch {}
+  const title = String(source?.title || archive?.title || host || '未命名资料')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 180)
+  const edition = String(source?.edition || '').trim() || '—'
+  const header = `# ${title || '未命名资料'}\n> 来源：${url}\n> 抓取/归档时间：${day()}\n> 原来源版本：${edition}\n\n`
+  const text = String(archive?.text || '').trim()
+  const room = Math.max(0, 200000 - header.length)
+  return header + text.slice(0, room)
 }

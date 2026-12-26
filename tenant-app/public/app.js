@@ -33,6 +33,13 @@ let state,
   pending = false,
   providerProfiles = {},
   providerModel = ''
+let sourceContentCache = new Map(),
+  sourceSearchSeq = 0,
+  sourceSearchTimer = null,
+  sourceSearch = { query: '', loading: false, error: '', items: [] },
+  sourceDetailSeq = 0,
+  sourceDetailId = '',
+  sourceEditReturn = ''
 const esc = (x) =>
   String(x ?? '').replace(
     /[&<>"']/g,
@@ -108,6 +115,9 @@ function pop(title, content, wide = false) {
 const close = () => modal.close()
 modal.addEventListener('close', () => {
   if (!modal.open) {
+    sourceDetailSeq++
+    sourceDetailId = ''
+    sourceEditReturn = ''
     const providerForm = modal.querySelector('#providerForm')
     if (providerForm) HTMLFormElement.prototype.reset.call(providerForm)
     providerProfiles = {}
@@ -116,8 +126,8 @@ modal.addEventListener('close', () => {
 })
 const field = (label, name, value = '', type = 'text', attrs = '', cls = '') =>
   `<label class="${cls}">${label}<input type="${type}" name="${name}" value="${esc(value)}" ${attrs}></label>`
-const area = (label, name, value = '', rows = 3) =>
-  `<label class="span">${label}<textarea rows="${rows}" name="${name}">${esc(value)}</textarea></label>`
+const area = (label, name, value = '', rows = 3, attrs = '') =>
+  `<label class="span">${label}<textarea rows="${rows}" name="${name}" ${attrs}>${esc(value)}</textarea></label>`
 const options = (items, chosen) =>
   items
     .map((x) => {
@@ -211,6 +221,7 @@ function navigate(to) {
   tab = ''
   query = ''
   filter = ''
+  resetSourceSearch()
   document.body.classList.remove('menuopen')
   if (active === 'size' && !our().includes(P())) product = our()[0].id
   if (active === 'compare' && product === other) other = state.products.find((x) => x.id !== product).id
@@ -451,8 +462,66 @@ const sourceUpdatedText = (d) => {
   if (at) return `更新于 ${at}`
   return ''
 }
-function sourcesPage() {
-  const refs = searchProducts(state.products, '').flatMap((p) =>
+const charsText = (n) => {
+  const v = Math.max(0, Number(n) || 0)
+  return v >= 10000 ? (v / 10000).toFixed(1).replace(/\.0$/, '') + ' 万字' : v.toLocaleString('zh-CN') + ' 字'
+}
+const sourceChars = (d) => {
+  const v = Number(d?.content_chars)
+  if (Number.isFinite(v) && v > 0) return v
+  return typeof d?.content === 'string' ? d.content.length : 0
+}
+const sourceHasContent = (d) => !!(d?.has_content || sourceChars(d) > 0)
+const sourceBadge = (d) => {
+  if (!d?.id) return ''
+  return sourceHasContent(d)
+    ? `<span class="tag srcBadge srcFullBadge">完整资料 · ${esc(charsText(sourceChars(d)))}</span>`
+    : '<span class="tag srcBadge srcExcerptBadge">仅摘录</span>'
+}
+const enrichSource = (x) => {
+  const local = state?.sources?.find((s) => s.id === x.id)
+  if (!local) return x
+  return {
+    ...local,
+    ...x,
+    has_content: x.has_content ?? local.has_content,
+    content_chars: x.content_chars ?? local.content_chars,
+  }
+}
+const cachedSourceContent = (id, version) => {
+  const cached = sourceContentCache.get(id)
+  if (!cached) return null
+  if (
+    version !== undefined &&
+    version !== null &&
+    cached.version !== undefined &&
+    cached.version !== null &&
+    String(cached.version) !== String(version)
+  ) {
+    sourceContentCache.delete(id)
+    return null
+  }
+  return cached
+}
+function findSource(id) {
+  if (!id) return null
+  const known = state?.sources?.find((x) => x.id === id) || sourceSearch.items.find((x) => x.id === id)
+  if (known) return known
+  const cached = sourceContentCache.get(id)
+  return cached?.id === id ? cached : null
+}
+async function loadSourceContent(id, version) {
+  const cached = cachedSourceContent(id, version)
+  if (cached) return cached
+  const r = await api('sources/' + encodeURIComponent(id) + '/content')
+  const raw = r?.source || r
+  if (!raw || typeof raw !== 'object') throw Error('资料内容响应格式异常')
+  const source = raw.id ? raw : { ...raw, id }
+  sourceContentCache.set(id, source)
+  return source
+}
+const catalogSourceRefs = () =>
+  searchProducts(state.products, '').flatMap((p) =>
     catalogLinks(p).map((x) => ({
       title: p.name + ' · ' + x.name,
       url: x.url,
@@ -460,9 +529,97 @@ function sourcesPage() {
       product: p.id,
     })),
   )
-  const list = [...state.sources, ...refs].filter(
-    (x) => matches(x) || norm(x.title).includes(norm(query)),
-  )
+function resetSourceSearch() {
+  clearTimeout(sourceSearchTimer)
+  sourceSearchTimer = null
+  sourceSearchSeq++
+  sourceSearch = { query: '', loading: false, error: '', items: [] }
+}
+function sourceListState() {
+  const q = query.trim()
+  if (!q) return { items: [...state.sources, ...catalogSourceRefs()], note: '', loading: false }
+  if (sourceSearch.query !== q) return { items: [], note: '', loading: true }
+  if (sourceSearch.error) {
+    const nq = norm(q)
+    return {
+      items: state.sources.filter((x) => norm(x.title).includes(nq) || norm(x.excerpt).includes(nq)),
+      note: `<p class="sourceSearchNote">全文检索暂不可用（${esc(sourceSearch.error)}），已回退为标题和摘要筛选。</p>`,
+      loading: false,
+    }
+  }
+  return {
+    items: sourceSearch.items.map(enrichSource),
+    note: sourceSearch.loading
+      ? `<div class="sourceSearchState">${icon('loader-circle', 16)} 正在检索资料全文…</div>`
+      : '',
+    loading: !!sourceSearch.loading,
+  }
+}
+function sourceRowHtml(d) {
+  const parts = [
+    d.edition || hostOf(d.url),
+    d.date,
+    d.shared ? '共享资料' : d.id ? '已收录' : '原厂入口',
+    sourceUpdatedText(d),
+    tagsOf(d).length ? tagsOf(d).map((t) => '#' + t).join(' ') : '',
+  ].filter(Boolean)
+  return `<div class="resource">${icon('file-text', 21)}<div class="grow">${link(d.url, d.title)}${d.shared ? ' ' + tag('共享', 2) : ''}${sourceBadge(d)}<small>${parts.map(esc).join(' · ')}</small></div>
+ ${d.id ? btn('查看资料', 'sourceDetail', 'book-open', '', d.id) : ''}${d.id ? btn('编辑', 'sourceEdit', 'pencil-line', '', d.id) : ''}${d.product && !d.id ? btn('查看型号', 'hwOpen', 'book-open', '', d.product) : ''}${btn('提取', 'capture', 'scan-search', '', d.url)}</div>`
+}
+function sourceListHtml(st) {
+  if (st.loading && !st.items.length)
+    return st.note || `<div class="sourceSearchState">${icon('loader-circle', 16)} 正在检索资料全文…</div>`
+  return st.note + (st.items.map(sourceRowHtml).join('') || noData('未找到资料'))
+}
+function renderSourceList() {
+  const box = $('#sourceList')
+  if (!box) return
+  const st = sourceListState()
+  box.innerHTML = sourceListHtml(st)
+  const count = $('#sourceCount')
+  if (count) count.textContent = '资料索引 · ' + (st.loading && !st.items.length ? '搜索中…' : st.items.length)
+}
+function scheduleSourceSearch() {
+  clearTimeout(sourceSearchTimer)
+  sourceSearchSeq++
+  const q = query.trim()
+  if (!q) {
+    sourceSearch = { query: '', loading: false, error: '', items: [] }
+    renderSourceList()
+    return
+  }
+  sourceSearch = { query: q, loading: true, error: '', items: [] }
+  renderSourceList()
+  sourceSearchTimer = setTimeout(() => performSourceSearch(q), 250)
+}
+async function performSourceSearch(q) {
+  const seq = ++sourceSearchSeq
+  sourceSearch = { query: q, loading: true, error: '', items: [] }
+  if (active === 'sources' && !studio.visible()) renderSourceList()
+  try {
+    const r = await api('sources/search?q=' + encodeURIComponent(q))
+    if (seq !== sourceSearchSeq) return
+    sourceSearch = { query: q, loading: false, error: '', items: Array.isArray(r?.items) ? r.items : [] }
+  } catch (e) {
+    if (seq !== sourceSearchSeq) return
+    if (!e.message) return
+    sourceSearch = { query: q, loading: false, error: e.message || '搜索失败', items: [] }
+  }
+  if (active === 'sources' && !studio.visible() && query.trim() === q) renderSourceList()
+}
+function refreshSourceListAfterChange() {
+  if (active !== 'sources' || studio.visible()) return
+  const q = query.trim()
+  if (q) {
+    clearTimeout(sourceSearchTimer)
+    sourceSearchSeq++
+    sourceSearch = { query: q, loading: true, error: '', items: [] }
+  } else resetSourceSearch()
+  draw()
+  if (q) performSourceSearch(q)
+}
+function sourcesPage() {
+  const st = sourceListState()
   return (
     page(
       '资料库',
@@ -472,23 +629,9 @@ function sourcesPage() {
     `<section class="panel pad"><form id="webForm" class="filters">
  ${field('关键词（仅填写公开型号或技术名）', 'query', query, 'search', 'required')}${select('原厂站点', 'domain', state.domains)}${submit('联网检索', 'search')}</form>
  <p class="hint">提交后通过内置联网搜索（Bing / 360，配置 Brave Search Key 时优先 Brave）检索指定域名；也可直接采集官网链接。</p><div id="webResult"></div></section>
- <section class="panel pad"><div class="line"><h2>资料索引 · ${list.length}</h2>${searchBox('筛选标题和摘录')}</div>
- <p class="hint">共享资料库（所有租户共同维护）：共享资料可编辑、更新或删除，修改后其他租户会看到最新版本；个人补录与原厂目录入口同样保留在这里。</p>
- ${
-   list
-     .map((d) => {
-       const parts = [
-         d.edition || hostOf(d.url),
-         d.date,
-         d.shared ? '共享资料' : d.id ? '已收录' : '原厂入口',
-         sourceUpdatedText(d),
-         tagsOf(d).length ? tagsOf(d).map((t) => '#' + t).join(' ') : '',
-       ].filter(Boolean)
-       return `<div class="resource">${icon('file-text', 21)}<div class="grow">${link(d.url, d.title)}${d.shared ? ' ' + tag('共享', 2) : ''}<small>${parts.map(esc).join(' · ')}</small></div>
- ${d.id ? btn('摘录', 'sourceDetail', 'book-open', '', d.id) : ''}${d.id ? btn('编辑', 'sourceEdit', 'pencil-line', '', d.id) : ''}${d.product && !d.id ? btn('查看型号', 'hwOpen', 'book-open', '', d.product) : ''}${btn('提取', 'capture', 'scan-search', '', d.url)}</div>`
-     })
-     .join('') || noData('未找到资料')
- }</section>`
+ <section class="panel pad"><div class="line"><h2 id="sourceCount">资料索引 · ${st.loading && !st.items.length ? '搜索中…' : st.items.length}</h2>${searchBox('搜索资料标题、摘要和完整内容')}</div>
+ <p class="hint">共享资料库（所有租户共同维护）：共享资料可编辑、更新或删除，修改后其他租户会看到最新版本；个人补录与原厂目录入口同样保留在这里。搜索框支持全文检索标题、摘要与完整资料。</p>
+ <div id="sourceList">${sourceListHtml(st)}</div></section>`
   )
 }
 function editSource(d = {}) {
@@ -502,12 +645,103 @@ function editSource(d = {}) {
       ${field('版本 / 页码 / 版次（可选）', 'edition', d.edition || '', 'text', 'maxlength="100" placeholder="例如：v3.2 第 18 页"')}
       ${select('关联产品（可选）', 'product', products, d.product || '')}
       ${field('标签（可选，逗号分隔）', 'tags', tagsOf(d).join(', '), 'text', 'maxlength="300" placeholder="例如：政务云, 算力, 白皮书"')}
-      ${area('原文摘录', 'excerpt', d.excerpt || '', 8)}
-      <p class="hint">保存会更新所有租户共享的资料库；如其他租户已先行修改，系统会提示版本冲突并刷新最新内容。</p>
+      ${area('短摘要（必填，用于列表与搜索片段）', 'excerpt', d.excerpt || '', 6, 'required maxlength="10000" placeholder="简要摘录关键结论，用于列表展示与搜索片段"')}
+      <label class="span">完整资料（Markdown，可留空）<textarea rows="14" name="content" maxlength="200000" class="sourceContentInput" placeholder="粘贴或编写完整 Markdown 资料（支持标题、列表、表格、引用、代码块）。保存后可在详情中渲染、下载 .md，并供智能体 library_read 读取；留空表示仅保存短摘要。">${esc(d.content || '')}</textarea></label>
+      <p class="hint">摘要用于列表与搜索片段；完整资料用于详情展示、下载 .md 与智能体 library_read。保存会更新所有租户共享的资料库；如其他租户已先行修改，系统会提示版本冲突并刷新最新内容。</p>
       ${actions(btn('取消', 'dismiss'), submit('保存资料', 'check'))}
     </form>`,
     true,
   )
+}
+function sourceDetailHtml(d, view = {}) {
+  const tags = tagsOf(d)
+  const updatedBy = personName(d.updated_by) || '—'
+  const updatedAt = stamp(d.updated_at) || d.date || '—'
+  const foot = [
+    d.shared ? '共享资料 · 所有租户可编辑' : '已收录',
+    d.date ? '收录于 ' + stamp(d.date) : '',
+    d.hash ? 'SHA-256 ' + d.hash : '',
+    d.origin === 'chat' ? '对话收录 · 可在对话中用 library_search 引用' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const status = view.status || 'ready'
+  const content = typeof view.content === 'string' ? view.content : ''
+  const hasFull = status === 'ready' && content.trim() !== ''
+  const hasFullMeta = sourceHasContent(d)
+  const statusTag =
+    status === 'loading'
+      ? '<span class="tag srcBadge srcExcerptBadge">读取中…</span>'
+      : hasFull || (status === 'error' && hasFullMeta)
+        ? `<span class="tag srcBadge srcFullBadge">完整资料 · ${esc(charsText(hasFull ? content.length : sourceChars(d)))}</span>`
+        : '<span class="tag srcBadge srcExcerptBadge">仅摘录</span>'
+  let fullBlock
+  if (status === 'loading')
+    fullBlock = `<div class="sourceFullState sourceLoading">${icon('loader-circle', 16)}正在读取完整资料…</div>`
+  else if (status === 'error')
+    fullBlock = `<div class="sourceFullState sourceError">${esc(view.error || '读取完整资料失败')}<div class="sourceErrorActs">${btn('重试', 'sourceDetail', 'refresh-cw', '', d.id)}${d.url ? link(d.url, '打开原文') : ''}</div></div>`
+  else if (hasFull) fullBlock = `<div class="sourceFullMd">${md(content)}</div>`
+  else
+    fullBlock =
+      '<div class="sourceFullState sourceEmptyNotice">仅收录了短摘录，尚未保存完整 Markdown 资料。可以点击“爬到本地保存”，或在对话中让算策补写完整资料。</div>'
+  const crawlLabel = hasFull || hasFullMeta ? '重新爬到本地保存' : '爬到本地保存'
+  const downloadBtn = hasFull
+    ? btn('下载 .md', 'downloadSource', 'download', '', d.id)
+    : status === 'loading' && hasFullMeta
+      ? `<button type="button" disabled>${icon('download', 17)}下载 .md</button>`
+      : ''
+  return `<div class="sourceDetail" data-source-id="${esc(d.id || '')}">
+    <dl class="sourceMeta">
+      <div><dt>来源</dt><dd>${link(d.url, '打开原文')}${d.edition ? `<small>${esc(d.edition)}</small>` : ''}</dd></div>
+      <div><dt>资料状态</dt><dd>${d.id ? statusTag : '—'}</dd></div>
+      <div><dt>更新人</dt><dd>${esc(updatedBy)}</dd></div>
+      <div><dt>更新时间</dt><dd>${esc(updatedAt)}</dd></div>
+      ${tags.length ? `<div><dt>标签</dt><dd>${tags.map((t) => tag(t, 2)).join(' ')}</dd></div>` : ''}
+    </dl>
+    <section class="sourceBlock"><h3>短摘要</h3><pre class="sourceExcerpt">${esc(d.excerpt || '暂无摘录内容。')}</pre></section>
+    <section class="sourceBlock"><h3>完整资料${hasFull ? `<small>约 ${esc(charsText(content.length))}</small>` : ''}</h3>${fullBlock}</section>
+    <small class="sourceFoot">${esc(foot)}</small>
+    ${actions(
+      btn('编辑', 'sourceEdit', 'pencil-line', '', d.id),
+      d.id ? btn(crawlLabel, 'crawlSource', 'cloud-download', 'crawlBtn', d.id) : '',
+      downloadBtn,
+      btn('删除', 'remove', '', 'danger', 'sources/' + d.id),
+      btn('整理成文', 'fromSource', 'file-text', 'primary', d.id),
+    )}
+  </div>`
+}
+function renderSourceDetail(d, content) {
+  const head = modal.querySelector('.dialoghead h2')
+  if (head) head.textContent = d.title || '资料详情'
+  const body = modal.querySelector('.dialogbody')
+  if (body) body.innerHTML = sourceDetailHtml(d, { status: 'ready', content })
+}
+async function openSourceDetail(id, fallback = null) {
+  const d = findSource(id) || fallback
+  if (!d) return say('资料不存在或已更新')
+  const seq = ++sourceDetailSeq
+  sourceDetailId = id
+  const cached = cachedSourceContent(id, d.version)
+  if (cached) {
+    return pop(
+      cached.title || d.title || '资料详情',
+      sourceDetailHtml({ ...d, ...cached }, { status: 'ready', content: cached.content || '' }),
+      true,
+    )
+  }
+  pop(d.title || '资料详情', sourceDetailHtml(d, { status: 'loading' }), true)
+  const stillShowing = () =>
+    seq === sourceDetailSeq && modal.open && sourceDetailId === id && modal.querySelector('.sourceDetail')?.dataset.sourceId === id
+  try {
+    const full = await loadSourceContent(id, d.version)
+    if (!stillShowing()) return
+    renderSourceDetail({ ...d, ...full }, full.content || '')
+  } catch (e) {
+    if (!stillShowing()) return
+    if (!e.message) return
+    const body = modal.querySelector('.dialogbody')
+    if (body) body.innerHTML = sourceDetailHtml(d, { status: 'error', error: '读取完整资料失败：' + e.message })
+  }
 }
 function capture(url = '') {
   pop(
@@ -814,9 +1048,24 @@ async function submitForm(f) {
       return start()
     case 'ask':
       return ask(o.q)
-    case 'filter':
+    case 'filter': {
       query = o.q
+      if (active === 'sources' && !studio.visible() && $('#sourceList')) {
+        clearTimeout(sourceSearchTimer)
+        sourceSearchSeq++
+        const q = query.trim()
+        if (!q) {
+          sourceSearch = { query: '', loading: false, error: '', items: [] }
+          renderSourceList()
+          return
+        }
+        sourceSearch = { query: q, loading: true, error: '', items: [] }
+        renderSourceList()
+        await performSourceSearch(q)
+        return
+      }
       return draw()
+    }
     case 'dealForm':
       return save('deals', D(), { ...numbers(o, 'stage amount'), done: !!o.done })
     case 'productForm': {
@@ -916,25 +1165,42 @@ async function submitForm(f) {
     case 'evidence':
       return save('sources', null, { ...o, url: evidence.url, hash: evidence.hash })
     case 'sourceEditForm': {
-      const old = find('sources', f.dataset.id)
+      const old = findSource(f.dataset.id)
       if (!old) throw Error('资料不存在或已更新，请刷新后重试')
       const tags = String(o.tags || '')
         .split(/[,，]/)
         .map((t) => t.trim())
         .filter(Boolean)
-      await api('save/sources', {
+      const saved = await api('save/sources', {
         id: old.id,
         version: old.version ?? 0,
         title: o.title,
         url: o.url,
         excerpt: o.excerpt || '',
+        content: String(o.content ?? ''),
         edition: o.edition || '',
         product: o.product || '',
         tags,
       })
+      sourceContentCache.delete(old.id)
       await refresh()
-      close()
-      draw()
+      const backToDetail = sourceEditReturn === old.id
+      sourceEditReturn = ''
+      refreshSourceListAfterChange()
+      if (backToDetail) {
+        const fallback = {
+          ...old,
+          ...(saved || {}),
+          id: old.id,
+          title: o.title,
+          url: o.url,
+          excerpt: o.excerpt || '',
+          edition: o.edition || '',
+          product: o.product || '',
+          tags,
+        }
+        await openSourceDetail(old.id, fallback)
+      } else close()
       say('资料已更新，其他租户会看到最新版本')
       return
     }
@@ -1015,9 +1281,11 @@ async function click(a, id, el) {
     case 'stage':
       filter = filter === id ? '' : id
       return draw()
-    case 'filter':
+    case 'filter': {
+      if (active === 'sources' && !studio.visible() && $('#filter')) return $('#filter').requestSubmit()
       query = values($('#filter')).q
       return draw()
+    }
     case 'salescsv':
       return csv('商机表', [
         ['项目', '客户', '阶段', '预计金额（万元）', '负责人', '跟进日期', '下一步', '风险', '预计签约'],
@@ -1049,11 +1317,22 @@ async function click(a, id, el) {
       navigate('compare')
       return $('#compareForm').requestSubmit()
     case 'remove': {
-      const [k, key] = id.split('/'),
-        d = find(k, key)
+      const k = id.startsWith('sources/') ? 'sources' : id.split('/')[0]
+      const key = id.startsWith('sources/') ? id.slice('sources/'.length) : id.slice(k.length + 1)
+      const d = k === 'sources' ? findSource(key) : find(k, key)
+      if (!d) return say('记录不存在或已更新')
       if (!confirm('确认删除「' + (d.name || d.title) + '」？此操作无法撤销。')) return
       await api('remove/' + k, { id: key, version: d.version })
       if (k === 'docs' && studio.visible()) return studio.discard()
+      if (k === 'sources') {
+        sourceContentCache.delete(key)
+        sourceEditReturn = ''
+        await refresh()
+        refreshSourceListAfterChange()
+        close()
+        say('记录已删除')
+        return
+      }
       await refresh()
       close()
       draw()
@@ -1088,46 +1367,87 @@ async function click(a, id, el) {
       if (!url || !$('#capture').reportValidity()) return say('请先输入资料地址')
       return captureResult({ url, title: '', excerpt: '', hash: '' })
     }
-    case 'sourceDetail': {
-      const d = find('sources', id)
-      if (!d) return say('资料不存在或已更新')
-      const tags = tagsOf(d)
-      const updatedBy = personName(d.updated_by) || '—'
-      const updatedAt = stamp(d.updated_at) || d.date || '—'
-      const foot = [
-        d.shared ? '共享资料 · 所有租户可编辑' : '已收录',
-        d.date ? '收录于 ' + stamp(d.date) : '',
-        d.hash ? 'SHA-256 ' + d.hash : '',
-        d.origin === 'chat' ? '对话收录 · 可在对话中用 library_search 引用' : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
-      return pop(
-        d.title || '资料详情',
-        `<dl class="sourceMeta">
-          <div><dt>来源</dt><dd>${link(d.url, '打开原文')}${d.edition ? `<small>${esc(d.edition)}</small>` : ''}</dd></div>
-          <div><dt>更新人</dt><dd>${esc(updatedBy)}</dd></div>
-          <div><dt>更新时间</dt><dd>${esc(updatedAt)}</dd></div>
-          ${tags.length ? `<div><dt>标签</dt><dd>${tags.map((t) => tag(t, 2)).join(' ')}</dd></div>` : ''}
-        </dl>
-        <pre class="sourceExcerpt">${esc(d.excerpt || '暂无摘录内容。')}</pre>
-        <small class="sourceFoot">${esc(foot)}</small>
-        ${actions(btn('编辑', 'sourceEdit', 'pencil-line', '', d.id), btn('删除', 'remove', '', 'danger', 'sources/' + d.id), btn('整理成文', 'fromSource', 'file-text', 'primary', id))}`,
-        true,
-      )
-    }
+    case 'sourceDetail':
+      return openSourceDetail(id)
     case 'sourceEdit': {
-      const d = find('sources', id)
+      const d = findSource(id)
       if (!d) return say('资料不存在或已更新')
-      return editSource(d)
+      sourceEditReturn = modal.open && modal.querySelector('.sourceDetail')?.dataset.sourceId === id ? id : ''
+      let full = cachedSourceContent(id, d.version)
+      if (!full) {
+        const slow = setTimeout(() => say('正在读取完整资料，请稍候…'), 500)
+        try {
+          full = await loadSourceContent(id, d.version)
+        } catch (e) {
+          if (!e.message) return
+          return say('读取完整资料失败，未打开编辑：' + e.message)
+        } finally {
+          clearTimeout(slow)
+        }
+      }
+      return editSource({ ...d, content: typeof full.content === 'string' ? full.content : '' })
+    }
+    case 'crawlSource': {
+      const d = findSource(id)
+      if (!d) return say('资料不存在或已更新')
+      const oldHtml = el?.innerHTML || ''
+      if (el) {
+        el.disabled = true
+        el.innerHTML = '正在爬取并保存…'
+      }
+      try {
+        say('正在爬取并保存完整资料，耗时可能约 30 秒，请保持窗口打开…')
+        const r = await api('sources/' + encodeURIComponent(id) + '/crawl', {})
+        if (r?.source) sourceContentCache.set(id, r.source.id ? r.source : { ...r.source, id })
+        else sourceContentCache.delete(id)
+        await refresh()
+        refreshSourceListAfterChange()
+        const latest = findSource(id) || { ...d, ...(r?.source || {}), id }
+        await openSourceDetail(id, latest)
+        say(r?.message || '已爬到本地保存完整资料')
+      } catch (e) {
+        if (el?.isConnected) {
+          el.disabled = false
+          el.innerHTML = oldHtml || '爬到本地保存'
+        }
+        throw e
+      }
+      return
+    }
+    case 'downloadSource': {
+      const d = findSource(id)
+      if (!d) return say('资料不存在或已更新')
+      const full = cachedSourceContent(id, d.version) || (await loadSourceContent(id, d.version))
+      const content = typeof full.content === 'string' ? full.content : ''
+      if (!content.trim()) return say('这份资料还没有完整内容，可先点击“爬到本地保存”')
+      const title =
+        String(full.title || d.title || '资料')
+          .replace(/[\\/:*?"<>|\r\n]+/g, ' ')
+          .trim()
+          .slice(0, 80) || '资料'
+      download(title + '.md', new Blob([content], { type: 'text/markdown;charset=utf-8' }))
+      say('已开始下载 Markdown 文件')
+      return
     }
     case 'fromSource': {
-      const r = find('sources', id)
+      const r = findSource(id)
       if (!r) return say('资料不存在或已更新')
+      let content = ''
+      let failed = ''
+      if (r.id) {
+        try {
+          content = (await loadSourceContent(r.id, r.version)).content || ''
+        } catch (e) {
+          if (!e.message) return
+          failed = e.message
+        }
+      }
+      if (failed && sourceHasContent(r)) say('读取完整资料失败，已改用短摘要：' + failed)
+      const header = ['## 来源', r.edition || '', r.url || '', r.date || ''].filter(Boolean).join('\n\n')
       return editor({
         title: r.title,
         type: '资料摘录',
-        body: [r.excerpt || '', '## 来源', r.edition || '', r.url || '', r.date || ''].join('\n\n'),
+        body: content.trim() ? content.trim() + '\n\n---\n\n' + header : [r.excerpt || '', header].join('\n\n'),
       })
     }
     case 'sharedDoc': {
@@ -1213,7 +1533,7 @@ async function handle(fn, button) {
   if (button) {
     button.disabled = true
     wait = setTimeout(() => {
-      button.innerHTML = '处理中…'
+      if (button.innerHTML === old) button.innerHTML = '处理中…'
     }, 450)
   }
   try {
@@ -1296,6 +1616,15 @@ document.addEventListener('change', (e) => {
 })
 document.addEventListener('input', (e) => {
   if (e.target.name === 'global') hits(e.target.value)
+  if (
+    active === 'sources' &&
+    !studio.visible() &&
+    e.target.name === 'q' &&
+    e.target.form?.getAttribute('id') === 'filter'
+  ) {
+    query = e.target.value
+    scheduleSourceSearch()
+  }
   if (e.target.form?.getAttribute('id') === 'sizeForm' && $('#sizing table'))
     $('#sizing').innerHTML = noData('参数已修改，请重新计算')
 })

@@ -41,6 +41,8 @@ const sourceOf = (raw, index) => {
       : typeof raw?.tags === 'string'
         ? raw.tags.split(',').map((x) => x.trim()).filter(Boolean)
         : [],
+    has_content: raw?.has_content === true || !!raw?.content,
+    content_chars: Number(raw?.content_chars ?? raw?.content?.length ?? 0),
   }
 }
 
@@ -318,6 +320,27 @@ export function createSharedFeed({
     return send('POST', itemsEndpoint, actor, payload)
   }
 
+  /** Read one shared source; includes the full Markdown `content` by default. */
+  async function readSource(id, { includeContent = true } = {}) {
+    if (!itemsEndpoint) throw new Error('共享资料库未配置')
+    const key = String(id ?? '').trim()
+    if (!key) throw new Error('资料 ID 无效')
+    const url =
+      itemsEndpoint + '/' + encodeURIComponent(key) + (includeContent ? '?includeContent=1' : '')
+    return send('GET', url, '', undefined)
+  }
+
+  /** Full-text search over shared sources (title/excerpt/url/tags/content). Metadata only. */
+  async function searchSources(query, { limit = 8 } = {}) {
+    if (!itemsEndpoint) throw new Error('共享资料库未配置')
+    const q = String(query ?? '').trim()
+    if (!q) return []
+    const params = new URLSearchParams({ query: q, limit: String(limit) })
+    const data = await send('GET', itemsEndpoint + '?' + params.toString(), '', undefined)
+    const list = listOf(data, 'sources') || []
+    return list.filter((x) => x && typeof x === 'object')
+  }
+
   async function deleteSource(actor, id, baseVersion) {
     if (!itemsEndpoint) throw new Error('共享资料库未配置')
     const body = baseVersion === undefined ? undefined : { baseVersion }
@@ -349,6 +372,8 @@ export function createSharedFeed({
     ensureFresh,
     current,
     writeSource,
+    readSource,
+    searchSources,
     deleteSource,
     writeProduct,
     deleteProduct,

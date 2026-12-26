@@ -67,7 +67,7 @@ test('上下文达到阈值自动压缩，摘要请求计入账单，不污染�
       DEEPSEEK_API_KEY: key,
       DEEPSEEK_MODEL_PROFILES: JSON.stringify({
         'deepseek-flash': {
-          contextWindow: 30000,
+          contextWindow: 32000,
           maxOutput: 1000,
           levels: ['off', 'standard'],
           params: { off: { thinking: { type: 'disabled' } }, standard: {} },

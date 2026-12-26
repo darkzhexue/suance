@@ -37,6 +37,17 @@ const message = (text) => ({
   content: [{ type: 'text', text }],
 })
 const truncated = (x, n) => String(x || '').slice(0, n)
+const sourceIdOf = (value) => {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (id.startsWith('shared:src:')) return id.slice('shared:src:'.length)
+  return id
+}
+const markdownField = (value, max = 200000) => {
+  if (value === undefined || value === null) return ''
+  check(typeof value === 'string', '资料正文格式不正确')
+  check(value.length <= max, '资料正文最多 ' + max + ' 字')
+  return value
+}
 export function studio({ data, all, one, save, db, catalog, modelProfile, shared, isSkillDisabled, memory }) {
   const skillRoot = join(data, 'skills')
   const rt = nativePlugin(busy, modelProfile)
@@ -507,12 +518,17 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
         const edition = str(x?.edition || '', 100)
         const product = str(x?.product || '', 80)
         check(product === '' || this.products.some((p) => p.id === product), '关联产品不存在')
+        const hasContent = x?.content !== undefined && x?.content !== null
+        const content = hasContent ? markdownField(x.content) : undefined
         if (shared?.collaborative && typeof shared.writeSource === 'function') {
           const actor = process.env.TENANT_USER || 'local'
           const date = day()
+          const payload = { title, url, excerpt, edition, product, date }
+          // Omit content when the caller did not supply it so an existing full body is preserved.
+          if (content !== undefined) payload.content = content
           let saved
           try {
-            saved = await shared.writeSource(actor, { title, url, excerpt, edition, product, date })
+            saved = await shared.writeSource(actor, payload)
           } catch (e) {
             if (e && e.status === 409) check(false, '资料已被其他租户修改，请刷新后重试')
             if (e && e.status === 400) check(false, String(e.message || '资料内容无效').slice(0, 200))
@@ -520,6 +536,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
           }
           await shared.refresh().catch(() => {})
           const version = Number(saved?.version) || 1
+          const contentChars = Number(saved?.content_chars ?? content?.length ?? 0)
           return {
             ok: true,
             id: saved?.id || '',
@@ -529,16 +546,29 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
             date: saved?.date ?? date,
             product: saved?.product ?? product,
             updated: version > 1,
+            has_content: saved?.has_content === true || contentChars > 0,
+            content_chars: contentChars,
             message: version > 1 ? '已更新共享资料库中的同一来源' : '已保存到共享资料库',
           }
         }
         const existing = all(s, 'sources').find(
           (v) => v && !isSharedId(v.id) && v.url === url,
         )
+        const storedContent = content !== undefined ? content : existing?.content || ''
         const saved = save(
           s,
           'sources',
-          { title, url, excerpt, hash: '', date: day(), edition, product, origin: 'chat' },
+          {
+            title,
+            url,
+            excerpt,
+            hash: '',
+            date: day(),
+            edition,
+            product,
+            origin: 'chat',
+            content: storedContent,
+          },
           existing?.id,
         )
         return {
@@ -550,8 +580,135 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
           date: saved.date,
           product: saved.product,
           updated: Boolean(existing),
+          has_content: storedContent.length > 0,
+          content_chars: storedContent.length,
           message: existing ? '已更新资料库中的同一来源' : '已收录到资料库',
         }
+      },
+      async librarySearch(query) {
+        const q = str(typeof query === 'string' ? query : '', 130, true)
+        const needle = q.toLowerCase()
+        const matches = (item) =>
+          [item?.title, item?.excerpt, item?.content]
+            .map((v) => (typeof v === 'string' ? v.toLowerCase() : ''))
+            .some((v) => v.includes(needle))
+        const remoteRows = []
+        if (shared?.collaborative && typeof shared.searchSources === 'function') {
+          try {
+            const list = await shared.searchSources(q, { limit: 8 })
+            for (const item of list || []) {
+              if (!item || item.hidden) continue
+              const id = String(item.id ?? '')
+              if (!id) continue
+              remoteRows.push({
+                id,
+                title: String(item.title || ''),
+                edition: String(item.edition || ''),
+                date: String(item.date || ''),
+                url: String(item.url || ''),
+                excerpt: String(item.excerpt || '').slice(0, 1800),
+                has_content: item.has_content === true,
+                content_chars: Number(item.content_chars ?? 0),
+              })
+            }
+          } catch {
+            // Shared search unavailable: fall back to cached/local matches.
+          }
+        }
+        const feedRows = []
+        for (const item of shared?.current?.().sources || []) {
+          if (!item || item.hidden || !matches(item)) continue
+          feedRows.push({
+            id: String(item.sharedId ?? item.id ?? ''),
+            title: String(item.title || ''),
+            edition: String(item.edition || ''),
+            date: String(item.date || ''),
+            url: String(item.url || ''),
+            excerpt: String(item.excerpt || '').slice(0, 1800),
+            has_content: item.has_content === true,
+            content_chars: Number(item.content_chars ?? 0),
+          })
+        }
+        const localRows = []
+        for (const item of all(s, 'sources')) {
+          if (!item || isSharedId(item.id) || !matches(item)) continue
+          const content = typeof item.content === 'string' ? item.content : ''
+          localRows.push({
+            id: item.id,
+            title: String(item.title || ''),
+            edition: String(item.edition || ''),
+            date: String(item.date || ''),
+            url: String(item.url || ''),
+            excerpt: String(item.excerpt || '').slice(0, 1800),
+            has_content: content.length > 0,
+            content_chars: content.length,
+          })
+        }
+        const out = []
+        const seenIds = new Set()
+        const seenUrls = new Set()
+        const add = (row) => {
+          if (!row || !row.id) return
+          if (seenIds.has(row.id) || (row.url && seenUrls.has(row.url))) return
+          seenIds.add(row.id)
+          if (row.url) seenUrls.add(row.url)
+          out.push(row)
+        }
+        for (const row of remoteRows) add(row)
+        for (const row of feedRows) add(row)
+        for (const row of localRows) add(row)
+        return out.slice(0, 5)
+      },
+      async libraryRead(id) {
+        const key = str(typeof id === 'string' ? id : '', 200, true)
+        const sharedKey = key.startsWith('shared:')
+        const local = sharedKey ? null : one(s, 'sources', key)
+        if (local) {
+          const content = typeof local.content === 'string' ? local.content : ''
+          return {
+            id: local.id,
+            title: local.title || '',
+            url: local.url || '',
+            edition: local.edition || '',
+            date: local.date || '',
+            excerpt: local.excerpt || '',
+            content,
+            has_content: content.length > 0,
+            content_chars: content.length,
+            version: local.version ?? 1,
+            updated_by: local.updated_by || '',
+            ...(content ? {} : { note: '该资料仅有短摘录' }),
+          }
+        }
+        if (shared?.collaborative && typeof shared.readSource === 'function') {
+          const rawId = sourceIdOf(key)
+          check(rawId, '资料 ID 无效')
+          let item
+          try {
+            item = await shared.readSource(rawId, { includeContent: true })
+          } catch (e) {
+            if (e && e.status === 404) check(false, '资料不存在或已被删除')
+            if (e && e.status === 400) check(false, String(e.message || '资料 ID 无效').slice(0, 200))
+            check(false, '共享资料库暂时不可用，请稍后重试')
+          }
+          const content = typeof item?.content === 'string' ? item.content : ''
+          return {
+            id: String(item?.id ?? rawId),
+            title: item?.title || '',
+            url: item?.url || '',
+            edition: item?.edition || '',
+            date: item?.date || '',
+            excerpt: item?.excerpt || '',
+            content,
+            has_content: item?.has_content === true || content.length > 0,
+            content_chars: content.length || Number(item?.content_chars || 0),
+            version: item?.version ?? 1,
+            updated_by: item?.updated_by || '',
+            ...(content ? {} : { note: '该资料仅有短摘录' }),
+          }
+        }
+        if (sharedKey) check(false, '共享资料库未启用，无法读取该资料')
+        check(false, '资料不存在')
       },
       get sources() {
         return [...(shared?.current?.().sources || []), ...all(s, 'sources')]

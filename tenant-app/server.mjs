@@ -14,7 +14,7 @@ import { createSharedFeed, SHARED_READONLY, isSharedId } from './lib/shared.mjs'
 import { createMemory } from './lib/memory.mjs'
 import { bootstrap } from './harness.mjs'
 import { day, demos, stages, products, check, str, validateProduct, validateDeal } from './lib/logic.mjs'
-import { domains, publicUrl, parsePublic } from './lib/research.mjs'
+import { domains, publicUrl, parsePublic, archiveWeb, archiveToMarkdown } from './lib/research.mjs'
 import { webUrl } from './lib/public-network.mjs'
 import { dshMarketMeta, dshMarketSearch, dshMarketPlugin } from './lib/dsh-market.mjs'
 import {
@@ -80,6 +80,19 @@ function save(space, kind, obj, id = randomUUID()) {
     'INSERT INTO items VALUES(?,?,?,?) ON CONFLICT(space,kind,id) DO UPDATE SET body=excluded.body',
   ).run(space, kind, id, JSON.stringify(row))
   return row
+}
+const contentField = (value, max = 200000) => {
+  if (value === undefined || value === null) return undefined
+  check(typeof value === 'string', '资料正文格式不正确')
+  check(value.length <= max, '资料正文最多 ' + max + ' 字')
+  return value
+}
+/** Local source metadata for list/search responses (never echoes the full Markdown body). */
+const localSourceMeta = (source) => {
+  if (!source || typeof source !== 'object') return source
+  const content = typeof source.content === 'string' ? source.content : ''
+  const { content: _content, ...rest } = source
+  return { ...rest, has_content: content.length > 0, content_chars: content.length }
 }
 if (preview && !one('demo', 'meta', 'start')) {
   db.exec('BEGIN')
@@ -363,9 +376,10 @@ app.get('/api/state', async (req, res) => {
         .map((x) => ({ ...x, shared: true, readOnly })),
     ]
   }
+  const localSources = all(s, 'sources').map(localSourceMeta)
   const sources = shared.collaborative
-    ? merged(all(s, 'sources'), feed.sources, false)
-    : merged(all(s, 'sources'), feed.sources, true)
+    ? merged(localSources, feed.sources, false)
+    : merged(localSources, feed.sources, true)
   res.json({
     today: day(),
     appVersion,
@@ -436,6 +450,42 @@ const sharedIdOf = (value) => {
   if (id.startsWith('shared:prod:')) return id.slice('shared:prod:'.length)
   return id
 }
+const sourceRawId = (value) => {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (id.startsWith('shared:src:')) return id.slice('shared:src:'.length)
+  if (id.startsWith('shared:')) return ''
+  return id
+}
+const sharedSourceOf = (raw, { includeContent = false } = {}) => {
+  const item = raw && typeof raw === 'object' ? raw : {}
+  const id = String(item.id ?? '')
+  const content = typeof item.content === 'string' ? item.content : ''
+  const chars = Number(item.content_chars ?? content.length ?? 0)
+  const out = {
+    id: 'shared:src:' + id,
+    sharedId: id,
+    shared: true,
+    readOnly: false,
+    title: String(item.title || ''),
+    url: String(item.url || ''),
+    edition: String(item.edition || ''),
+    excerpt: String(item.excerpt || ''),
+    date: String(item.date || ''),
+    hash: String(item.hash || ''),
+    tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+    product: String(item.product || ''),
+    version: item.version ?? 1,
+    created_by: String(item.created_by || ''),
+    updated_by: String(item.updated_by || ''),
+    created_at: String(item.created_at || ''),
+    updated_at: String(item.updated_at || ''),
+    hidden: item.hidden === true,
+    has_content: item.has_content === true || content.length > 0,
+    content_chars: Number.isFinite(chars) ? chars : 0,
+  }
+  if (includeContent) out.content = content
+  return out
+}
 const sharedFailure = (res, err, kind) => {
   const status = Number(err && err.status)
   const label = kind === 'sources' ? '资料' : '产品'
@@ -462,6 +512,7 @@ app.post('/api/save/:kind', async (req, res) => {
   check(['deals', 'docs', 'products', 'sources'].includes(kind), '类型不支持')
   const actor = sharedActor(req)
   if (kind === 'sources' && shared.collaborative) {
+    const content = contentField(i.content)
     const payload = {
       title: str(i.title, 180, true),
       url: webUrl(i.url).href,
@@ -472,10 +523,19 @@ app.post('/api/save/:kind', async (req, res) => {
       product: str(i.product || '', 80),
       tags: Array.isArray(i.tags) ? i.tags.slice(0, 20).map((x) => str(x, 60, true)) : [],
     }
+    if (content !== undefined) payload.content = content
     if (i.id) {
-      payload.id = sharedIdOf(i.id)
+      const rawId = sharedIdOf(i.id)
+      payload.id = rawId
       const baseVersion = Number.isFinite(i.version) ? i.version : undefined
       if (baseVersion !== undefined) payload.baseVersion = baseVersion
+      if (content === undefined) {
+        // Partial edit without content: preserve the existing Markdown body (best effort).
+        try {
+          const existing = await shared.readSource(rawId, { includeContent: true })
+          if (existing && typeof existing.content === 'string') payload.content = existing.content
+        } catch {}
+      }
     }
     try {
       const saved = await shared.writeSource(actor, payload)
@@ -518,7 +578,8 @@ app.post('/api/save/:kind', async (req, res) => {
     )
   }
   if (kind === 'docs') return res.json(chat.docSave(s, i))
-  if (kind === 'sources')
+  if (kind === 'sources') {
+    const content = contentField(i.content)
     o = {
       title: str(i.title, 180, true),
       url: webUrl(i.url).href,
@@ -529,8 +590,11 @@ app.post('/api/save/:kind', async (req, res) => {
       product: str(i.product || '', 80),
       tags: Array.isArray(i.tags) ? i.tags.slice(0, 20).map((x) => str(x, 60, true)) : [],
       origin: ['chat', 'manual', 'capture'].includes(i.origin) ? i.origin : '',
+      content: content !== undefined ? content : old?.content || '',
     }
-  res.json(save(s, kind, o, old?.id))
+  }
+  const saved = save(s, kind, o, old?.id)
+  res.json(kind === 'sources' ? localSourceMeta(saved) : saved)
 })
 app.post('/api/remove/:kind', async (req, res) => {
   const { id, version } = req.body || {},
@@ -575,6 +639,139 @@ app.post('/api/remove/:kind', async (req, res) => {
     ).run(s, id, id)
   } else db.prepare('DELETE FROM items WHERE space=? AND kind=? AND id=?').run(s, k, id)
   res.json({ ok: true })
+})
+// ---- source full-text content / search / crawl-to-local-save ----
+app.get('/api/sources/search', async (req, res) => {
+  const s = req.space
+  const rawQ = Array.isArray(req.query.q) ? req.query.q[0] : req.query.q
+  const q = str(rawQ === undefined || rawQ === null ? '' : String(rawQ), 130).trim()
+  if (!q) return res.json({ ok: true, items: [] })
+  const needle = q.toLowerCase()
+  const local = all(s, 'sources')
+    .filter((x) => x && !isSharedId(x.id))
+    .filter((x) =>
+      [x.title, x.excerpt, x.content].some(
+        (v) => typeof v === 'string' && v.toLowerCase().includes(needle),
+      ),
+    )
+    .map(localSourceMeta)
+  let remote = []
+  if (shared.collaborative) {
+    let list
+    try {
+      list = await shared.searchSources(q, { limit: 50 })
+    } catch (e) {
+      return sharedFailure(res, e, 'sources')
+    }
+    remote = (Array.isArray(list) ? list : [])
+      .filter((x) => x && typeof x === 'object' && !x.hidden && x.id)
+      .map((x) => sharedSourceOf(x))
+  }
+  return res.json({ ok: true, items: [...local, ...remote] })
+})
+app.get('/api/sources/:id/content', async (req, res) => {
+  const s = req.space
+  const input = str(typeof req.params.id === 'string' ? req.params.id : '', 200, true)
+  const local = input.startsWith('shared:') ? null : one(s, 'sources', input)
+  if (local) {
+    const content = typeof local.content === 'string' ? local.content : ''
+    return res.json({
+      ok: true,
+      source: {
+        ...local,
+        content,
+        has_content: content.length > 0,
+        content_chars: content.length,
+      },
+    })
+  }
+  if (shared.collaborative) {
+    const rawId = sourceRawId(input)
+    if (!rawId) return res.status(400).json({ error: '资料 ID 无效' })
+    let item
+    try {
+      item = await shared.readSource(rawId, { includeContent: true })
+    } catch (e) {
+      return sharedFailure(res, e, 'sources')
+    }
+    const source = sharedSourceOf({ ...item, id: item?.id ?? rawId }, { includeContent: true })
+    return res.json({ ok: true, source })
+  }
+  return res.status(404).json({ error: '资料不存在' })
+})
+app.post('/api/sources/:id/crawl', async (req, res) => {
+  const s = req.space
+  const input = str(typeof req.params.id === 'string' ? req.params.id : '', 200, true)
+  const rawId = sourceRawId(input)
+  let kind = ''
+  let local = null
+  let sharedItem = null
+  if (!input.startsWith('shared:')) {
+    local = one(s, 'sources', input)
+    if (local) kind = 'local'
+  }
+  if (!kind && shared.collaborative) {
+    if (!rawId) return res.status(400).json({ error: '资料 ID 无效' })
+    try {
+      sharedItem = await shared.readSource(rawId, { includeContent: true })
+      kind = 'shared'
+    } catch (e) {
+      return sharedFailure(res, e, 'sources')
+    }
+  }
+  if (!kind) return res.status(404).json({ error: '资料不存在或已被删除' })
+  const source = kind === 'local' ? local : sharedItem
+  let archive
+  try {
+    archive = await archiveWeb(
+      { url: source.url, title: source.title || '', query: '' },
+      AbortSignal.timeout(45000),
+    )
+  } catch (e) {
+    const reason = String(e?.message || '').replace(/^校验：/, '').trim() || '网页未能读取'
+    return res.status(400).json({ error: '抓取原文失败：' + reason.slice(0, 200) })
+  }
+  const content = archiveToMarkdown(archive, source)
+  const excerpt = String(source.excerpt || '').trim() || content.slice(0, 300)
+  if (kind === 'shared') {
+    const item = sharedItem
+    const payload = {
+      id: item.id || rawId,
+      baseVersion: item.version,
+      title: item.title || archive.title || '',
+      url: item.url,
+      excerpt,
+      edition: item.edition || '',
+      date: item.date || day(),
+      hash: item.hash || '',
+      product: item.product || '',
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      content,
+    }
+    let saved
+    try {
+      saved = await shared.writeSource(sharedActor(req), payload)
+    } catch (e) {
+      return sharedFailure(res, e, 'sources')
+    }
+    await shared.refresh().catch(() => {})
+    return res.json({
+      ok: true,
+      source: sharedSourceOf({ ...item, ...saved, content }, { includeContent: true }),
+      message: '已爬到本地保存完整资料',
+    })
+  }
+  const saved = save(s, 'sources', { ...local, content, excerpt }, local.id)
+  return res.json({
+    ok: true,
+    source: {
+      ...localSourceMeta(saved),
+      content,
+      has_content: true,
+      content_chars: content.length,
+    },
+    message: '已爬到本地保存完整资料',
+  })
 })
 // ---- per-tenant memory system (runtime entries, project documents, memory spaces) ----
 const memoryReply = (res, fn) => {

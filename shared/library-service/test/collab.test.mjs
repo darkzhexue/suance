@@ -690,7 +690,7 @@ test('v1 database migrates in place, keeps rows, and gains collaborative columns
 
   const migrated = await start({ dataDir: dir })
   try {
-    assert.equal(migrated.service.db.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(migrated.service.db.prepare('PRAGMA user_version').get().user_version, 3)
     const list = await (
       await fetch(migrated.url + '/v1/items', {
         headers: { 'X-Suance-Service': SERVICE },
@@ -702,6 +702,17 @@ test('v1 database migrates in place, keeps rows, and gains collaborative columns
     assert.equal(list.items[0].updated_by, '')
     assert.equal(list.items[0].created_by, '')
     assert.equal(list.items[0].product, '')
+    assert.equal(list.items[0].has_content, false)
+    assert.equal(list.items[0].content_chars, 0)
+    assert.equal('content' in list.items[0], false)
+
+    const legacyFull = await (
+      await fetch(migrated.url + '/v1/items/legacy-1?includeContent=1', {
+        headers: { 'X-Suance-Service': SERVICE },
+      })
+    ).json()
+    assert.equal(legacyFull.content, '')
+    assert.equal(legacyFull.has_content, false)
 
     const write = await fetch(migrated.url + '/v1/items', {
       method: 'POST',

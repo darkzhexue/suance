@@ -9,6 +9,10 @@
 // - sources (items) are jointly editable by all tenants with optimistic version checks and a
 //   soft-delete `hidden` flag (admin DELETE remains a hard delete).
 // - products / product_versions store shared product catalog objects with full audit history.
+//
+// Schema v3 adds the full Markdown document body (`content_md`, up to 200000 chars) to both
+// items and item_versions. List/read APIs expose only metadata (`has_content`, `content_chars`)
+// unless `includeContent=1` is requested, keeping feed payloads small.
 
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
@@ -21,11 +25,11 @@ const SERVICE = 'library-service'
 const DEFAULT_HOST = '0.0.0.0'
 const DEFAULT_PORT = 4101
 const DEFAULT_DATA_DIR = '/data'
-const DEFAULT_BODY_LIMIT = 1024 * 1024 // 1 MiB request body cap
+const DEFAULT_BODY_LIMIT = 2 * 1024 * 1024 // 2 MiB request body cap (Markdown content + excerpt)
 const IMPORT_BODY_LIMIT = 8 * 1024 * 1024 // imports may carry many products/sources
 const DEFAULT_LIMIT = 200
 const MAX_LIMIT = 500
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 const ID_RE = /^[A-Za-z0-9._:-]{1,100}$/
 const LIMITS = {
@@ -33,6 +37,7 @@ const LIMITS = {
   edition: 200,
   url: 2000,
   excerpt: 200000,
+  content: 200000,
   hash: 128,
   date: 40,
   tags: 1000,
@@ -61,7 +66,8 @@ CREATE TABLE IF NOT EXISTS items (
   updated_by TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '',
   hidden INTEGER NOT NULL DEFAULT 0,
-  product TEXT NOT NULL DEFAULT ''
+  product TEXT NOT NULL DEFAULT '',
+  content_md TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS item_versions (
   item_id TEXT NOT NULL,
@@ -77,6 +83,7 @@ CREATE TABLE IF NOT EXISTS item_versions (
   actor TEXT NOT NULL DEFAULT 'admin',
   created_at TEXT NOT NULL,
   product TEXT NOT NULL DEFAULT '',
+  content_md TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (item_id, version),
   FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
 );
@@ -381,6 +388,17 @@ function parseTags(value) {
   return out
 }
 
+function parseContent(value) {
+  if (value === undefined) return undefined
+  if (value === null) return ''
+  if (typeof value !== 'string') throw new HttpError(400, 'content must be a string')
+  if (value.length > LIMITS.content) {
+    throw new HttpError(400, `content exceeds ${LIMITS.content} characters`)
+  }
+  // Preserve Markdown whitespace (newlines, indentation) exactly as supplied.
+  return value
+}
+
 function parseItemInput(body) {
   const id = parseId(body.id)
   const title = stringField(body, 'title', { required: true, max: LIMITS.title })
@@ -391,7 +409,8 @@ function parseItemInput(body) {
   const hash = stringField(body, 'hash', { max: LIMITS.hash })
   const tags = parseTags(body.tags)
   const product = stringField(body, 'product', { max: LIMITS.product })
-  return { id, title, edition, url, excerpt, date, hash, tags, product }
+  const content = parseContent(body.content)
+  return { id, title, edition, url, excerpt, date, hash, tags, product, content }
 }
 
 function parseJsonArray(raw) {
@@ -403,7 +422,8 @@ function parseJsonArray(raw) {
   }
 }
 
-function toItem(row) {
+function toItem(row, { includeContent = false } = {}) {
+  const contentMd = typeof row.content_md === 'string' ? row.content_md : ''
   return {
     id: row.id,
     title: row.title,
@@ -421,6 +441,9 @@ function toItem(row) {
     created_by: row.created_by || '',
     product: row.product || '',
     hidden: !!row.hidden,
+    has_content: contentMd.length > 0,
+    content_chars: contentMd.length,
+    ...(includeContent ? { content: contentMd } : {}),
   }
 }
 
@@ -567,6 +590,19 @@ export function createService(options = {}) {
         db.exec("ALTER TABLE item_versions ADD COLUMN product TEXT NOT NULL DEFAULT ''")
       }
     }
+    // Upgrade v1/v2 databases: add the Markdown document body columns (existing rows default '').
+    if (version < 3) {
+      const itemCols3 = new Set(db.prepare('PRAGMA table_info(items)').all().map((row) => row.name))
+      if (!itemCols3.has('content_md')) {
+        db.exec("ALTER TABLE items ADD COLUMN content_md TEXT NOT NULL DEFAULT ''")
+      }
+      const versionCols3 = new Set(
+        db.prepare('PRAGMA table_info(item_versions)').all().map((row) => row.name),
+      )
+      if (!versionCols3.has('content_md')) {
+        db.exec("ALTER TABLE item_versions ADD COLUMN content_md TEXT NOT NULL DEFAULT ''")
+      }
+    }
     if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     db.function('suance_fold', { deterministic: true }, (value) => String(value ?? '').toLowerCase())
     db.function('suance_tags_text', { deterministic: true }, (raw) => parseJsonArray(raw).join(' '))
@@ -583,29 +619,29 @@ export function createService(options = {}) {
   const listAllItems = db.prepare('SELECT * FROM items ORDER BY updated_at DESC, id ASC')
   const searchItems = db.prepare(
     `SELECT * FROM items
-     WHERE instr(suance_fold(title || char(10) || excerpt || char(10) || url || char(10) || suance_tags_text(tags)), ?) > 0
+     WHERE instr(suance_fold(title || char(10) || excerpt || char(10) || url || char(10) || suance_tags_text(tags) || char(10) || content_md), ?) > 0
      ORDER BY updated_at DESC, id ASC`,
   )
   const insertItem = db.prepare(
-    `INSERT INTO items (id, title, edition, url, excerpt, date, hash, tags, version, published, created_at, updated_at, updated_by, created_by, hidden, product)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO items (id, title, edition, url, excerpt, date, hash, tags, version, published, created_at, updated_at, updated_by, created_by, hidden, product, content_md)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const updateItem = db.prepare(
     `UPDATE items
      SET title = ?, edition = ?, url = ?, excerpt = ?, date = ?, hash = ?, tags = ?, version = ?, published = 1,
-         hidden = ?, updated_by = ?, product = ?, updated_at = ?
+         hidden = ?, updated_by = ?, product = ?, content_md = ?, updated_at = ?
      WHERE id = ?`,
   )
   const softDeleteItemStmt = db.prepare(
     `UPDATE items SET hidden = 1, version = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
   )
   const insertVersion = db.prepare(
-    `INSERT INTO item_versions (item_id, version, title, edition, url, excerpt, date, hash, tags, published, actor, created_at, product)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+    `INSERT INTO item_versions (item_id, version, title, edition, url, excerpt, date, hash, tags, published, actor, created_at, product, content_md)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
   )
   const deleteItemStmt = db.prepare('DELETE FROM items WHERE id = ?')
   const listVersions = db.prepare(
-    `SELECT version, title, edition, url, excerpt, date, hash, tags, published, actor, created_at, product
+    `SELECT version, title, edition, url, excerpt, date, hash, tags, published, actor, created_at, product, content_md
      FROM item_versions WHERE item_id = ? ORDER BY version DESC`,
   )
 
@@ -629,10 +665,10 @@ export function createService(options = {}) {
      FROM product_versions WHERE product_id = ? ORDER BY version DESC`,
   )
 
-  function requireItem(id) {
+  function requireItem(id, opts = {}) {
     const row = selectItem.get(id)
     if (!row) throw new HttpError(404, 'item not found')
-    return toItem(row)
+    return toItem(row, opts)
   }
 
   function requireProduct(id) {
@@ -654,6 +690,13 @@ export function createService(options = {}) {
     const tagsJson = JSON.stringify(input.tags)
     const product = input.product || ''
     const hidden = existing ? (unhide ? 0 : existing.hidden ? 1 : 0) : 0
+    // Omitting `content` on update preserves the stored Markdown; explicit '' clears it.
+    const contentMd =
+      input.content === undefined
+        ? typeof existing?.content_md === 'string'
+          ? existing.content_md
+          : ''
+        : input.content
     if (existing) {
       updateItem.run(
         input.title,
@@ -667,6 +710,7 @@ export function createService(options = {}) {
         hidden,
         actor,
         product,
+        contentMd,
         now,
         existing.id,
       )
@@ -687,6 +731,7 @@ export function createService(options = {}) {
         actor,
         hidden,
         product,
+        contentMd,
       )
     }
     insertVersion.run(
@@ -702,6 +747,7 @@ export function createService(options = {}) {
       actor,
       now,
       product,
+      contentMd,
     )
     return selectItem.get(id)
   }
@@ -743,6 +789,7 @@ export function createService(options = {}) {
         actor,
         now,
         row.product || '',
+        typeof row.content_md === 'string' ? row.content_md : '',
       )
       db.exec('COMMIT')
     } catch (err) {
@@ -758,13 +805,16 @@ export function createService(options = {}) {
     const query = (searchParams.get('query') ?? '').trim().toLowerCase()
     const domain = (searchParams.get('domain') ?? '').trim().toLowerCase()
     const includeHidden = flagParam(searchParams, 'includeHidden')
+    const includeContent = flagParam(searchParams, 'includeContent')
     const limit = intParam(searchParams.get('limit'), 'limit', DEFAULT_LIMIT, 0, MAX_LIMIT)
     const offset = intParam(searchParams.get('offset'), 'offset', 0, 0)
     let rows = query ? searchItems.all(query) : listAllItems.all()
     if (!includeHidden) rows = rows.filter((row) => !row.hidden)
     if (domain) rows = rows.filter((row) => domainMatches(row.url, domain))
     const total = rows.length
-    const items = rows.slice(offset, offset + limit).map(toItem)
+    const items = rows
+      .slice(offset, offset + limit)
+      .map((row) => toItem(row, { includeContent }))
     writeJson(res, 200, { items, total })
   }
 
@@ -774,22 +824,29 @@ export function createService(options = {}) {
     writeJson(res, 200, { ok: true, id })
   }
 
-  function handleItemVersions(id, res) {
+  function handleItemVersions(id, searchParams, res) {
     if (!selectItem.get(id)) throw new HttpError(404, 'item not found')
-    const versions = listVersions.all(id).map((row) => ({
-      version: row.version,
-      title: row.title,
-      edition: row.edition,
-      url: row.url,
-      excerpt: row.excerpt,
-      date: row.date,
-      hash: row.hash,
-      tags: parseJsonArray(row.tags),
-      product: row.product || '',
-      published: !!row.published,
-      actor: row.actor,
-      created_at: row.created_at,
-    }))
+    const includeContent = flagParam(searchParams, 'includeContent')
+    const versions = listVersions.all(id).map((row) => {
+      const contentMd = typeof row.content_md === 'string' ? row.content_md : ''
+      return {
+        version: row.version,
+        title: row.title,
+        edition: row.edition,
+        url: row.url,
+        excerpt: row.excerpt,
+        date: row.date,
+        hash: row.hash,
+        tags: parseJsonArray(row.tags),
+        product: row.product || '',
+        published: !!row.published,
+        actor: row.actor,
+        created_at: row.created_at,
+        has_content: contentMd.length > 0,
+        content_chars: contentMd.length,
+        ...(includeContent ? { content: contentMd } : {}),
+      }
+    })
     writeJson(res, 200, { id, versions })
   }
 
@@ -1020,7 +1077,11 @@ export function createService(options = {}) {
     if (segments.length === 3 && segments[0] === 'v1' && segments[1] === 'items') {
       if (method === 'GET') {
         requireReader(req, serviceToken)
-        writeJson(res, 200, requireItem(segments[2]))
+        writeJson(
+          res,
+          200,
+          requireItem(segments[2], { includeContent: flagParam(url.searchParams, 'includeContent') }),
+        )
         return
       }
       if (method === 'DELETE') {
@@ -1115,7 +1176,11 @@ export function createService(options = {}) {
     if (segments.length === 3 && segments[0] === 'admin' && segments[1] === 'items') {
       if (method === 'GET') {
         requireAdmin(req, adminToken)
-        writeJson(res, 200, requireItem(segments[2]))
+        writeJson(
+          res,
+          200,
+          requireItem(segments[2], { includeContent: flagParam(url.searchParams, 'includeContent') }),
+        )
         return
       }
       if (method !== 'DELETE') throw methodNotAllowed(['GET', 'DELETE'])
@@ -1132,7 +1197,7 @@ export function createService(options = {}) {
     ) {
       if (method !== 'GET') throw methodNotAllowed(['GET'])
       requireAdmin(req, adminToken)
-      handleItemVersions(segments[2], res)
+      handleItemVersions(segments[2], url.searchParams, res)
       return
     }
 

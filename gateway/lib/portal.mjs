@@ -560,7 +560,7 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     if (!sources.length) { $('sharedSources').innerHTML = '<p class="hint">共享资料库为空</p>'; return; }
     var visible = sources.filter(function (s) { return !s.hidden; }).length;
     $('sharedSources').innerHTML = '<p class="hint">共 ' + sources.length + ' 条资料（启用 ' + visible + ' · 已隐藏 ' + (sources.length - visible) + '）</p><div class="table-wrap"><table><thead><tr><th>资料</th><th>编号</th><th>版本</th><th>最近更新</th><th>状态</th><th>操作</th></tr></thead><tbody>' + sources.map(function (s) {
-      return '<tr><td><strong>' + esc(s.title) + '</strong>' + (s.product ? '<br><small>产品：' + esc(s.product) + '</small>' : '') + '<br><small>' + esc(s.url || '') + '</small></td>' +
+      return '<tr><td><strong>' + esc(s.title) + '</strong>' + (s.product ? '<br><small>产品：' + esc(s.product) + '</small>' : '') + (s.has_content ? '<br><small>正文 ' + esc(s.content_chars || 0) + ' 字</small>' : '') + '<br><small>' + esc(s.url || '') + '</small></td>' +
         '<td><small>' + esc(s.id) + '</small></td>' +
         '<td>v' + esc(s.version || 1) + '</td>' +
         '<td>' + esc(s.updated_by || '—') + '<br><small>' + esc(s.updated_at ? new Date(s.updated_at).toLocaleString() : '') + '</small></td>' +

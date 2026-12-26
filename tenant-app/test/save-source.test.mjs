@@ -94,6 +94,24 @@ test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长�
     return JSON.parse(r.trim().split('\n').at(-1).slice(6)).v
   }
 
+  const markdownContent = [
+    '# Atlas 950 官方规格与性能基线',
+    '',
+    '> 来源：https://github.com/vllm-project/vllm-ascend/releases/tag/v0.9.0#bench',
+    '> 发布日期：2026-12-14',
+    '',
+    '## 关键数据表',
+    '',
+    '| 指标 | 数值 | 口径 |',
+    '|---|---|---|',
+    '| decode | 7,409 tokens/s | 单卡 950DT |',
+    '| prefill | 26,030 tokens/s | 单卡 950DT |',
+    '',
+    '- 原文摘录：64 卡 SuperPoD，2026-12-14。',
+    '- 内容专用词 CONTENT-ONLY-77，用于验证全文检索。',
+    '',
+    '待核：测试批次与输入长度需对照原发布说明。',
+  ].join('\n')
   scripts.push(
     {
       tool: 'save_source',
@@ -102,6 +120,7 @@ test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长�
         url: 'https://github.com/vllm-project/vllm-ascend/releases/tag/v0.9.0#bench',
         excerpt:
           'DeepSeek-V4.1-Flash 在 950DT 上单卡 decode 7,409 tokens/s、prefill 26,030 tokens/s；64 卡 SuperPoD，2026-12-14。',
+        content: markdownContent,
         edition: 'vLLM-Ascend 官方发布说明 · 2026-12-14',
       },
     },
@@ -130,9 +149,29 @@ test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长�
   assert.equal(saved.hash, '')
   assert.match(saved.excerpt, /7,409 tokens\/s/)
   assert.equal(saved.version, 1)
+  assert.equal(saved.has_content, true)
+  assert.equal(saved.content_chars, markdownContent.length)
+  assert.equal('content' in saved, false, 'state list must not include full local content')
   assert.equal(existsSync(join(dir, 'memory.md')), false, 'save_source must not write long-term memory')
 
-  // Saving the same URL updates the existing card by URL instead of duplicating it.
+  const contentRes = await api('sources/' + saved.id + '/content')
+  assert.equal(contentRes.ok, true)
+  assert.equal(contentRes.source.id, saved.id)
+  assert.equal(contentRes.source.content, markdownContent)
+  assert.equal(contentRes.source.has_content, true)
+  assert.equal(contentRes.source.content_chars, markdownContent.length)
+
+  // Full-text search endpoint matches content-only words and returns metadata only.
+  const searched = await api('sources/search?q=' + encodeURIComponent('content-only-77'))
+  assert.equal(searched.ok, true)
+  const searchHit = searched.items.find((x) => x.id === saved.id)
+  assert.ok(searchHit, 'local source matched by content')
+  assert.equal(searchHit.has_content, true)
+  assert.equal(searchHit.content_chars, markdownContent.length)
+  assert.equal('content' in searchHit, false)
+  assert.deepEqual((await api('sources/search?q=')).items, [])
+
+  // Save without content on an existing URL must preserve the full Markdown body.
   scripts.push(
     {
       tool: 'save_source',
@@ -154,7 +193,45 @@ test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长�
   assert.equal(matches[0].version, 2)
   assert.match(matches[0].excerpt, /更新后的数据/)
   assert.equal(matches[0].title, 'Atlas 950 官方规格与性能基线（更新）')
+  assert.equal(matches[0].has_content, true, 'partial update without content preserves stored Markdown')
+  assert.equal(matches[0].content_chars, markdownContent.length)
+  assert.equal('content' in matches[0], false)
+  const preservedRes = await api('sources/' + saved.id + '/content')
+  assert.equal(preservedRes.source.content, markdownContent)
   assert.equal(existsSync(join(dir, 'memory.md')), false)
+
+  // library_search finds content-only words; library_read returns the full Markdown body and cites it.
+  scripts.push(
+    { tool: 'library_search', args: { query: 'CONTENT-ONLY-77' } },
+    { tool: 'library_read', args: { id: saved.id } },
+    { text: '已读取全文' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '按正文关键词检索并读取全文', mode: 'agent', web: false })
+  thread = await done(run.id)
+  answer = thread.messages.at(-1)
+  assert.equal(answer.error, undefined)
+  assert.equal(answer.text, '已读取全文')
+  const fullSearchStep = answer.steps.find((s) => s.name === 'library_search')
+  assert.ok(fullSearchStep && fullSearchStep.ok, JSON.stringify(fullSearchStep))
+  assert.match(fullSearchStep.preview, /Atlas 950 官方规格与性能基线/)
+  assert.match(fullSearchStep.preview, /"has_content": true/)
+  const readStep = answer.steps.find((s) => s.name === 'library_read')
+  assert.ok(readStep && readStep.ok, JSON.stringify(readStep))
+  assert.match(readStep.preview, /内容专用词 CONTENT-ONLY-77/)
+  assert.match(readStep.preview, /已读取全文|content_chars/)
+  assert.equal(answer.refs.some((r) => r.url === 'https://github.com/vllm-project/vllm-ascend/releases/tag/v0.9.0'), true)
+
+  // library_read on a missing source fails cleanly.
+  scripts.push(
+    { tool: 'library_read', args: { id: 'no-such-source' } },
+    { text: '未找到' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '读取不存在的资料', mode: 'agent', web: false })
+  thread = await done(run.id)
+  answer = thread.messages.at(-1)
+  const missingRead = answer.steps.find((s) => s.name === 'library_read')
+  assert.equal(missingRead.ok, false)
+  assert.match(missingRead.preview, /资料不存在/)
 
   // Invalid or private URLs are rejected with a clear validation message.
   scripts.push(
@@ -179,12 +256,29 @@ test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长�
     url: 'https://github.com/example/repo',
     excerpt: '公开摘录',
     edition: 'GitHub',
+    content: '# 手动正文\n\n- 条目一\n- 条目二',
   })
   assert.equal(added.url, 'https://github.com/example/repo')
+  assert.equal(added.has_content, true)
+  assert.equal(added.content_chars, '# 手动正文\n\n- 条目一\n- 条目二'.length)
+  const addedContent = await api('sources/' + added.id + '/content')
+  assert.equal(addedContent.source.content, '# 手动正文\n\n- 条目一\n- 条目二')
   const rejected = await fetch(url + 'save/sources', {
     headers: { 'X-Compute': '1', 'Content-Type': 'application/json' },
     method: 'POST',
     body: JSON.stringify({ title: '内网', url: 'https://127.0.0.1/x', excerpt: 'x' }),
   })
   assert.equal(rejected.status, 400)
+  const tooLong = await fetch(url + 'save/sources', {
+    headers: { 'X-Compute': '1', 'Content-Type': 'application/json' },
+    method: 'POST',
+    body: JSON.stringify({
+      title: '过长正文',
+      url: 'https://github.com/example/too-long',
+      excerpt: 'x',
+      content: 'x'.repeat(200001),
+    }),
+  })
+  assert.equal(tooLong.status, 400)
+  assert.match((await tooLong.json()).error, /200000/)
 })

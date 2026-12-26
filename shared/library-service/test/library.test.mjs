@@ -368,7 +368,7 @@ test('validation rejects bad input and malformed JSON without leaking internals'
     rawBody: JSON.stringify({
       title: 'big',
       url: 'https://example.com',
-      excerpt: 'a'.repeat(1100000),
+      excerpt: 'a'.repeat(2 * 1024 * 1024 + 1024),
     }),
     headers: { 'Content-Type': 'application/json' },
   })

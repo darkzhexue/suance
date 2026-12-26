@@ -101,6 +101,7 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
 
   // Fake OpenAI-compatible model endpoint driving save_source + library_search.
   const wire = []
+  const collabContent = '# 协作对话资料\n\n| 指标 | 数值 |\n|---|---|\n| tokens | 950 |\n\n- 正文唯一词 COLLAB-BODY-TOKEN-8\n'
   const scripts = [
     {
       tool: 'save_source',
@@ -108,6 +109,7 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
         title: '协作对话资料',
         url: 'https://github.com/example/studio-source',
         excerpt: '来自对话的共享摘录 950 tokens',
+        content: collabContent,
         edition: '2026-12-20',
         product: 'p1',
       },
@@ -401,6 +403,16 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
   assert.equal(studioSource.created_by, 'alice')
   assert.equal(studioSource.product, 'p1')
   assert.equal(studioSource.version, 1)
+  assert.equal(studioSource.has_content, true)
+  assert.equal(studioSource.content_chars, collabContent.length)
+  assert.equal('content' in studioSource, false)
+  const studioFull = await libService('/v1/items/' + studioSource.id + '?includeContent=1')
+  assert.equal(studioFull.data.content, collabContent)
+
+  // Content-only token is searchable through the shared library.
+  const contentSearch = await libService('/v1/items?query=' + encodeURIComponent('COLLAB-BODY-TOKEN-8'))
+  assert.equal(contentSearch.data.total, 1)
+  assert.equal(contentSearch.data.items[0].id, studioSource.id)
 
   state = await ok('state')
   const studioState = state.sources.find((s) => s.url === 'https://github.com/example/studio-source')
@@ -409,6 +421,9 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
   assert.equal(studioState.shared, true)
   assert.equal(studioState.readOnly, false)
   assert.equal(studioState.version, 1)
+  assert.equal(studioState.has_content, true)
+  assert.equal(studioState.content_chars, collabContent.length)
+  assert.equal('content' in studioState, false)
 
   // ---- 5. createSharedFeed derives /v1/items from a bare library base URL ----
   const feed = createSharedFeed({

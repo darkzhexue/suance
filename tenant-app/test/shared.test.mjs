@@ -113,6 +113,8 @@ test('共享 feed · 规范化、服务令牌、缓存 TTL 与超时降级', { t
       date: '2026-01-02',
       hash: 'hash-7',
       tags: ['ascend', '950'],
+      has_content: false,
+      content_chars: 0,
     },
   ])
   assert.deepEqual(loaded.docs, [
@@ -335,6 +337,8 @@ test('容器租户服务 · 共享资料合并、library_search、只读保护�
       date: '2026-11-01',
       hash: 'hash-s1',
       tags: ['ascend', '950'],
+      has_content: false,
+      content_chars: 0,
     },
     {
       id: 'shared:src:s2',
@@ -348,6 +352,8 @@ test('容器租户服务 · 共享资料合并、library_search、只读保护�
       date: '2026-11-02',
       hash: 'hash-s2',
       tags: [],
+      has_content: false,
+      content_chars: 0,
     },
   ])
   assert.deepEqual(initial.docs, [
