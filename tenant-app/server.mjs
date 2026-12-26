@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path'
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto'
 import { configureLogin } from './lib/auth.mjs'
 import { createSharedFeed, SHARED_READONLY, isSharedId } from './lib/shared.mjs'
+import { createMemory } from './lib/memory.mjs'
 import { bootstrap } from './harness.mjs'
 import { day, demos, stages, products, check, str, validateProduct, validateDeal } from './lib/logic.mjs'
 import { domains, publicUrl, parsePublic } from './lib/research.mjs'
@@ -41,6 +42,7 @@ const preview = !prod && !loginRequired && !gatewayMode
 const shared = createSharedFeed({
   libraryUrl: process.env.SHARED_LIBRARY_URL || '',
   docsUrl: process.env.SHARED_DOCS_URL || '',
+  productsUrl: process.env.SHARED_PRODUCTS_URL || '',
   serviceToken: process.env.SHARED_SERVICE_TOKEN || '',
 })
 if (shared.enabled) {
@@ -56,6 +58,7 @@ if (!version)
   db.exec(
     'BEGIN; CREATE TABLE items(space TEXT,kind TEXT,id TEXT,body TEXT,PRIMARY KEY(space,kind,id)); PRAGMA user_version=1; COMMIT;',
   )
+const memory = createMemory({ dataDir: data })
 const all = (space, kind) =>
   db
     .prepare('SELECT body FROM items WHERE space=? AND kind=? ORDER BY rowid DESC')
@@ -85,6 +88,10 @@ if (preview && !one('demo', 'meta', 'start')) {
   db.exec('COMMIT')
 }
 function catalog(space) {
+  const sharedProducts = shared.current().products
+  if (Array.isArray(sharedProducts) && sharedProducts.length) {
+    return sharedProducts.filter((p) => p && !p.hidden)
+  }
   const overrides = all(space, 'products')
   return [
     ...products.map((p) => {
@@ -164,6 +171,7 @@ const chat = studio({
   modelProfile: (model) => profileFor(modelProfiles, model),
   shared,
   isSkillDisabled,
+  memory,
 })
 const h = await bootstrap(definitions, chat.runtime)
 const skillList = async () =>
@@ -346,13 +354,18 @@ app.get('/api/state', async (req, res) => {
     await shared.ensureFresh()
   } catch {}
   const feed = shared.current()
-  const merged = (local, remote) => {
+  const merged = (local, remote, readOnly = true) => {
     const seen = new Set(local.map((x) => x.id))
     return [
       ...local,
-      ...remote.filter((x) => !seen.has(x.id)).map((x) => ({ ...x, shared: true, readOnly: true })),
+      ...(remote || [])
+        .filter((x) => !seen.has(x.id))
+        .map((x) => ({ ...x, shared: true, readOnly })),
     ]
   }
+  const sources = shared.collaborative
+    ? merged(all(s, 'sources'), feed.sources, false)
+    : merged(all(s, 'sources'), feed.sources, true)
   res.json({
     today: day(),
     appVersion,
@@ -370,7 +383,7 @@ app.get('/api/state', async (req, res) => {
     products: catalog(s),
     stages,
     deals: all(s, 'deals'),
-    sources: merged(all(s, 'sources'), feed.sources),
+    sources,
     docs: merged(all(s, 'docs'), feed.docs),
     skills: await skillList(),
     domains,
@@ -416,12 +429,79 @@ app.post('/api/skills/toggle', async (req, res) => {
   saveDisabledSkills()
   res.json({ ok: true, name, enabled, skills: await skillList() })
 })
-app.post('/api/save/:kind', (req, res) => {
+const sharedActor = (req) => req.gatewayUser || tenantUser || 'local'
+const sharedIdOf = (value) => {
+  const id = typeof value === 'string' ? value : ''
+  if (id.startsWith('shared:src:')) return id.slice('shared:src:'.length)
+  if (id.startsWith('shared:prod:')) return id.slice('shared:prod:'.length)
+  return id
+}
+const sharedFailure = (res, err, kind) => {
+  const status = Number(err && err.status)
+  const label = kind === 'sources' ? '资料' : '产品'
+  if (status === 409) {
+    return res.status(409).json({
+      error:
+        label === '资料'
+          ? '版本冲突：该资料已被其他租户修改，请刷新后重试'
+          : '版本冲突：该产品已被其他租户修改，请刷新后重试',
+    })
+  }
+  if (status === 404) return res.status(404).json({ error: label + '不存在或已被删除' })
+  if (status === 400) {
+    return res.status(400).json({ error: String((err && err.message) || '输入无效').slice(0, 200) })
+  }
+  return res.status(502).json({ error: '共享服务暂时不可用，请稍后重试' })
+}
+app.post('/api/save/:kind', async (req, res) => {
   const kind = req.params.kind,
     s = req.space,
-    i = req.body
-  check(!isSharedId(i?.id), SHARED_READONLY)
+    i = req.body || {}
+  const sharedEditable = shared.collaborative && (kind === 'sources' || kind === 'products')
+  if (!sharedEditable) check(!isSharedId(i?.id), SHARED_READONLY)
   check(['deals', 'docs', 'products', 'sources'].includes(kind), '类型不支持')
+  const actor = sharedActor(req)
+  if (kind === 'sources' && shared.collaborative) {
+    const payload = {
+      title: str(i.title, 180, true),
+      url: webUrl(i.url).href,
+      excerpt: str(i.excerpt || '', 10000),
+      hash: str(i.hash || '', 64),
+      date: day(),
+      edition: str(i.edition || '', 100),
+      product: str(i.product || '', 80),
+      tags: Array.isArray(i.tags) ? i.tags.slice(0, 20).map((x) => str(x, 60, true)) : [],
+    }
+    if (i.id) {
+      payload.id = sharedIdOf(i.id)
+      const baseVersion = Number.isFinite(i.version) ? i.version : undefined
+      if (baseVersion !== undefined) payload.baseVersion = baseVersion
+    }
+    try {
+      const saved = await shared.writeSource(actor, payload)
+      await shared.refresh().catch(() => {})
+      return res.json({ ...saved, shared: true, readOnly: false })
+    } catch (e) {
+      return sharedFailure(res, e, 'sources')
+    }
+  }
+  if (kind === 'products' && shared.collaborative) {
+    const old = i.id ? catalog(s).find((p) => p.id === i.id) || null : null
+    const o = validateProduct(i, old)
+    check(
+      canSize(o) || catalog(s).some((x) => canSize(x) && x.id !== i.id),
+      '请至少保留一个可测算的产品',
+    )
+    const id = old?.id || randomUUID()
+    const baseVersion = old?.version ?? (Number.isFinite(i.version) ? i.version : undefined)
+    try {
+      const saved = await shared.writeProduct(actor, { ...o, id }, baseVersion)
+      await shared.refresh().catch(() => {})
+      return res.json(saved)
+    } catch (e) {
+      return sharedFailure(res, e, 'products')
+    }
+  }
   const old = i.id
     ? kind === 'products'
       ? catalog(s).find((p) => p.id === i.id)
@@ -447,16 +527,39 @@ app.post('/api/save/:kind', (req, res) => {
       date: day(),
       edition: str(i.edition || '', 100),
       product: str(i.product || '', 80),
+      tags: Array.isArray(i.tags) ? i.tags.slice(0, 20).map((x) => str(x, 60, true)) : [],
       origin: ['chat', 'manual', 'capture'].includes(i.origin) ? i.origin : '',
     }
   res.json(save(s, kind, o, old?.id))
 })
-app.post('/api/remove/:kind', (req, res) => {
-  const { id, version } = req.body,
+app.post('/api/remove/:kind', async (req, res) => {
+  const { id, version } = req.body || {},
     s = req.space,
     k = req.params.kind
-  check(!isSharedId(id), SHARED_READONLY)
+  const sharedEditable = shared.collaborative && (k === 'sources' || k === 'products')
+  if (!sharedEditable) check(!isSharedId(id), SHARED_READONLY)
   check(['sources', 'docs', 'products', 'deals'].includes(k), '类型不支持')
+  const actor = sharedActor(req)
+  if (k === 'products' && shared.collaborative) {
+    check(typeof id === 'string' && id.trim(), '产品 ID 无效')
+    try {
+      await shared.deleteProduct(actor, id)
+      await shared.refresh().catch(() => {})
+      return res.json({ ok: true })
+    } catch (e) {
+      return sharedFailure(res, e, 'products')
+    }
+  }
+  if (k === 'sources' && shared.collaborative) {
+    check(typeof id === 'string' && id.trim(), '资料 ID 无效')
+    try {
+      await shared.deleteSource(actor, sharedIdOf(id))
+      await shared.refresh().catch(() => {})
+      return res.json({ ok: true })
+    } catch (e) {
+      return sharedFailure(res, e, 'sources')
+    }
+  }
   const old = k === 'products' ? catalog(s).find((p) => p.id === id) : one(s, k, id)
   check(old && old.version === version, '版本冲突，请刷新重试')
   if (k === 'products') {
@@ -473,6 +576,148 @@ app.post('/api/remove/:kind', (req, res) => {
   } else db.prepare('DELETE FROM items WHERE space=? AND kind=? AND id=?').run(s, k, id)
   res.json({ ok: true })
 })
+// ---- per-tenant memory system (runtime entries, project documents, memory spaces) ----
+const memoryReply = (res, fn) => {
+  try {
+    res.json(fn())
+  } catch (e) {
+    const status = Number(e?.status)
+    if (!status || status === 400) throw e
+    const raw = String(e?.message || '')
+    const at = raw.indexOf('校验：')
+    res.status(status).json({ error: at >= 0 ? raw.slice(at + 3, 240) : raw.slice(0, 240) })
+  }
+}
+app.get('/api/memory/state', (req, res) => memoryReply(res, () => memory.getState()))
+app.post('/api/memory/settings', (req, res) =>
+  memoryReply(res, () => ({ ok: true, settings: memory.updateSettings(req.body || {}) })),
+)
+app.post('/api/memory/runtime', (req, res) =>
+  memoryReply(res, () => {
+    const b = req.body || {}
+    return {
+      ok: true,
+      item: memory.addRuntime({
+        text: b.text,
+        importance: b.importance,
+        enabled: b.enabled,
+        source: 'manual',
+      }),
+    }
+  }),
+)
+app.post('/api/memory/runtime/:id', (req, res) =>
+  memoryReply(res, () => ({ ok: true, item: memory.updateRuntime(req.params.id, req.body || {}) })),
+)
+app.delete('/api/memory/runtime/:id', (req, res) =>
+  memoryReply(res, () => memory.deleteRuntime(req.params.id)),
+)
+app.post('/api/memory/documents', (req, res) =>
+  memoryReply(res, () => {
+    const b = req.body || {}
+    const input = {
+      title: b.title,
+      body: b.body,
+      summary: b.summary,
+      tags: b.tags,
+      importance: b.importance,
+      enabled: b.enabled,
+    }
+    if (b.id !== undefined && b.id !== null && b.id !== '') {
+      input.id = b.id
+      input.baseVersion = b.baseVersion
+    }
+    return { ok: true, document: memory.createDocument(input) }
+  }),
+)
+app.get('/api/memory/documents/:id', (req, res) =>
+  memoryReply(res, () => memory.getDocument(req.params.id)),
+)
+app.delete('/api/memory/documents/:id', (req, res) =>
+  memoryReply(res, () => memory.deleteDocument(req.params.id)),
+)
+app.post('/api/memory/documents/:id/restore', (req, res) =>
+  memoryReply(res, () => ({
+    ok: true,
+    document: memory.restoreDocument(req.params.id, req.body?.version),
+  })),
+)
+app.post('/api/memory/spaces', (req, res) =>
+  memoryReply(res, () => {
+    const b = req.body || {}
+    return {
+      ok: true,
+      space: memory.createSpace({
+        name: b.name,
+        description: b.description,
+        enabled: b.enabled,
+      }),
+    }
+  }),
+)
+app.post('/api/memory/spaces/:id', (req, res) =>
+  memoryReply(res, () => ({ ok: true, space: memory.updateSpace(req.params.id, req.body || {}) })),
+)
+app.delete('/api/memory/spaces/:id', (req, res) =>
+  memoryReply(res, () => memory.deleteSpace(req.params.id)),
+)
+app.post('/api/memory/spaces/:spaceId/entries', (req, res) =>
+  memoryReply(res, () => {
+    const b = req.body || {}
+    return {
+      ok: true,
+      entry: memory.createSpaceEntry(req.params.spaceId, {
+        title: b.title,
+        content: b.content,
+        tags: b.tags,
+        importance: b.importance,
+        enabled: b.enabled,
+      }),
+    }
+  }),
+)
+app.post('/api/memory/space-entries/:id', (req, res) =>
+  memoryReply(res, () => ({ ok: true, entry: memory.updateSpaceEntry(req.params.id, req.body || {}) })),
+)
+app.delete('/api/memory/space-entries/:id', (req, res) =>
+  memoryReply(res, () => memory.deleteSpaceEntry(req.params.id)),
+)
+app.post('/api/memory/save-turn', (req, res) =>
+  memoryReply(res, () => {
+    const b = req.body || {}
+    const saved = memory.saveTarget({
+      target: b.target,
+      text: b.text,
+      title: b.title,
+      importance: b.importance === undefined || b.importance === null ? 'medium' : b.importance,
+      enabled: true,
+      spaceId: b.spaceId,
+      tags: b.tags,
+      source: 'save_turn',
+    })
+    if (typeof chat.attachMemoryWrite === 'function' && b.threadId && b.messageId) {
+      try {
+        chat.attachMemoryWrite(req.space, b.threadId, b.messageId, {
+          kind: saved.kind,
+          id: saved.id,
+          title: saved.title,
+          action: 'written',
+          importance: saved.importance,
+          ...(saved.spaceId ? { spaceId: saved.spaceId } : {}),
+        })
+      } catch {}
+    }
+    return {
+      ok: true,
+      target: saved.target,
+      kind: saved.kind,
+      id: saved.id,
+      title: saved.title,
+      message: saved.message,
+      ...(saved.warning ? { warning: saved.warning } : {}),
+    }
+  }),
+)
 const expensive = rateLimit({ windowMs: 60000, limit: 25 })
 chat.mount(app, h, expensive)
 app.get('/api/market/meta', (req, res) => res.json(dshMarketMeta()))
@@ -560,5 +805,6 @@ process.on('SIGTERM', () => {
   server.close(async () => {
     await h.close()
     db.close()
+    memory.close()
   })
 })

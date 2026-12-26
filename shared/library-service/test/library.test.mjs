@@ -82,7 +82,7 @@ test('GET /healthz is open, no-store, and reports item count', async () => {
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('cache-control'), 'no-store')
   assert.match(res.headers.get('content-type'), /application\/json/)
-  assert.deepEqual(await res.json(), { ok: true, service: 'library-service', items: 0 })
+  assert.deepEqual(await res.json(), { ok: true, service: 'library-service', items: 0, products: 0 })
 
   const post = await call('/healthz', { method: 'POST' })
   assert.equal(post.status, 405)
@@ -386,9 +386,9 @@ test('404/405 handling and JSON errors', async () => {
   assert.equal(wrongMethod.status, 405)
   assert.equal(wrongMethod.headers.get('allow'), 'POST')
 
-  const wrongReadMethod = await call('/v1/items/x', { method: 'DELETE', serviceToken: SERVICE })
+  const wrongReadMethod = await call('/v1/items/x', { method: 'PUT', serviceToken: SERVICE })
   assert.equal(wrongReadMethod.status, 405)
-  assert.equal(wrongReadMethod.headers.get('allow'), 'GET')
+  assert.equal(wrongReadMethod.headers.get('allow'), 'GET, DELETE')
 
   const wrongVersionsMethod = await call('/admin/items/x/versions', { method: 'POST', token: ADMIN })
   assert.equal(wrongVersionsMethod.status, 405)
@@ -441,7 +441,7 @@ test('data persists across a restart on the same DATA_DIR', async () => {
   const restarted = await start({ dataDir })
   try {
     const health = await fetch(`${restarted.url}/healthz`)
-    assert.deepEqual(await health.json(), { ok: true, service: 'library-service', items: 1 })
+    assert.deepEqual(await health.json(), { ok: true, service: 'library-service', items: 1, products: 0 })
 
     const res = await fetch(`${restarted.url}/v1/items/persist-1`, {
       headers: { 'X-Suance-Service': SERVICE },

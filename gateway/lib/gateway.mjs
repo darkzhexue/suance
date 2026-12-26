@@ -148,6 +148,11 @@ export function createGateway(options = {}) {
   const tenantHostRe = new RegExp(`^([a-z][a-z0-9-]{1,19})\\.${escapeRegex(config.baseDomain)}$`);
   const secrets = [config.gatewayAuthSecret, config.sharedServiceToken, config.sharedAdminToken].filter((s) => s && s.length >= 4);
   const sharedDocsAdminBase = String(config.sharedDocsAdminUrl || '').replace(/\/+$/, '');
+  const sharedLibraryBase = String(config.sharedLibraryAdminUrl || config.sharedLibraryUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/(?:v1\/(?:items|products)|items|products|sources)$/i, '');
+  const SHARED_ID_RE = /^[A-Za-z0-9._:-]{1,100}$/;
 
   // ---------- tenant runtime / idle sleep ----------
 
@@ -625,6 +630,144 @@ export function createGateway(options = {}) {
     return sendJson(res, 200, { ok: true });
   }
 
+  // ---------- shared library (collaborative sources + products) ----------
+
+  function libraryHeaders(extra = {}) {
+    const headers = { Accept: 'application/json', ...extra };
+    if (config.sharedServiceToken) headers['X-Suance-Service'] = config.sharedServiceToken;
+    return headers;
+  }
+
+  async function sharedLibraryJson(pathname, options = {}) {
+    if (!sharedLibraryBase) throw new HttpError(503, '共享资料库地址未配置');
+    let result;
+    try {
+      result = await requestJson(sharedLibraryBase + pathname, {
+        ...options,
+        headers: libraryHeaders({
+          ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.headers || {}),
+        }),
+      });
+    } catch (err) {
+      throw new HttpError(502, '共享资料库暂时不可用：' + sanitize((err && err.message) || '连接失败', 120));
+    }
+    return result;
+  }
+
+  async function handleAdminSharedProducts(req, res) {
+    const result = await sharedLibraryJson('/v1/products?includeHidden=1');
+    if (result.status !== 200 || !result.json) {
+      throw new HttpError(502, '共享产品库读取失败（HTTP ' + result.status + '）');
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      products: Array.isArray(result.json.items) ? result.json.items : [],
+    });
+  }
+
+  async function handleAdminSaveSharedProduct(req, res, admin) {
+    const body = await readJsonObject(req, 400 * 1024);
+    const result = await sharedLibraryJson('/v1/products', {
+      method: 'POST',
+      headers: { 'X-Suance-User': admin.name },
+      body,
+    });
+    if (result.status === 409) {
+      const payload = { ok: false, error: '版本冲突：该产品已被其他租户修改' };
+      if (result.json && result.json.item) payload.item = result.json.item;
+      return sendJson(res, 409, payload);
+    }
+    if (result.status === 400) {
+      const message =
+        result.json && typeof result.json.error === 'string' ? result.json.error : '请求无效';
+      throw new HttpError(400, '保存共享产品失败：' + sanitize(message, 160));
+    }
+    if (result.status < 200 || result.status >= 300 || !result.json) {
+      throw new HttpError(502, '保存共享产品失败（HTTP ' + result.status + '）');
+    }
+    const product = result.json;
+    store.audit(
+      admin.name,
+      'save-shared-product',
+      String(product.id || ''),
+      'version=' + (product.version || 1),
+    );
+    return sendJson(res, 200, { ok: true, product });
+  }
+
+  async function handleAdminSetSharedProductHidden(res, admin, restore, body) {
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!SHARED_ID_RE.test(id)) throw new HttpError(400, '共享产品编号无效');
+    const result = restore
+      ? await sharedLibraryJson('/v1/products/' + encodeURIComponent(id) + '/restore', {
+          method: 'POST',
+          headers: { 'X-Suance-User': admin.name },
+        })
+      : await sharedLibraryJson('/v1/products/' + encodeURIComponent(id), {
+          method: 'DELETE',
+          headers: { 'X-Suance-User': admin.name },
+        });
+    if (result.status === 404) throw new HttpError(404, '共享产品不存在');
+    if (result.status < 200 || result.status >= 300) {
+      throw new HttpError(502, (restore ? '恢复' : '删除') + '共享产品失败（HTTP ' + result.status + '）');
+    }
+    store.audit(admin.name, restore ? 'restore-shared-product' : 'delete-shared-product', id, null);
+    const payload = { ok: true };
+    if (restore && result.json && typeof result.json === 'object' && result.json.id) {
+      payload.product = result.json;
+    }
+    return sendJson(res, 200, payload);
+  }
+
+  async function handleAdminSharedProductVersions(req, res, id) {
+    if (!SHARED_ID_RE.test(id)) throw new HttpError(400, '共享产品编号无效');
+    const result = await sharedLibraryJson('/v1/products/' + encodeURIComponent(id) + '/versions');
+    if (result.status === 404) throw new HttpError(404, '共享产品不存在');
+    if (result.status !== 200 || !result.json) {
+      throw new HttpError(502, '共享产品版本读取失败（HTTP ' + result.status + '）');
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      versions: Array.isArray(result.json.versions) ? result.json.versions : [],
+    });
+  }
+
+  async function handleAdminSharedSources(req, res) {
+    const result = await sharedLibraryJson('/v1/items?includeHidden=1&limit=500');
+    if (result.status !== 200 || !result.json) {
+      throw new HttpError(502, '共享资料库读取失败（HTTP ' + result.status + '）');
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      sources: Array.isArray(result.json.items) ? result.json.items : [],
+    });
+  }
+
+  async function handleAdminDeleteSharedSource(req, res, admin) {
+    const body = await readJsonObject(req);
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!SHARED_ID_RE.test(id)) throw new HttpError(400, '共享资料编号无效');
+    let result;
+    if (config.sharedAdminToken) {
+      result = await sharedLibraryJson('/admin/items/' + encodeURIComponent(id), {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer ' + config.sharedAdminToken },
+      });
+    } else {
+      result = await sharedLibraryJson('/v1/items/' + encodeURIComponent(id), {
+        method: 'DELETE',
+        headers: { 'X-Suance-User': admin.name },
+      });
+    }
+    if (result.status === 404) throw new HttpError(404, '共享资料不存在');
+    if (result.status < 200 || result.status >= 300) {
+      throw new HttpError(502, '删除共享资料失败（HTTP ' + result.status + '）');
+    }
+    store.audit(admin.name, 'delete-shared-source', id, null);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // ---------- sessions ----------
 
   function sessionFromRequest(req) {
@@ -956,6 +1099,43 @@ export function createGateway(options = {}) {
 
       if (pathname === '/api/admin/shared-docs/delete' && method === 'POST') {
         return handleAdminDeleteSharedDoc(req, res, admin);
+      }
+
+      if (pathname === '/api/admin/shared-products' && method === 'GET') {
+        return handleAdminSharedProducts(req, res);
+      }
+
+      if (pathname === '/api/admin/shared-products' && method === 'POST') {
+        return handleAdminSaveSharedProduct(req, res, admin);
+      }
+
+      if (pathname === '/api/admin/shared-products/delete' && method === 'POST') {
+        const body = await readJsonObject(req);
+        return handleAdminSetSharedProductHidden(res, admin, body.restore === true, body);
+      }
+
+      if (pathname === '/api/admin/shared-products/restore' && method === 'POST') {
+        const body = await readJsonObject(req);
+        return handleAdminSetSharedProductHidden(res, admin, true, body);
+      }
+
+      const sharedProductVersionsMatch = /^\/api\/admin\/shared-products\/([^/]+)\/versions$/.exec(pathname);
+      if (sharedProductVersionsMatch && method === 'GET') {
+        let productId;
+        try {
+          productId = decodeURIComponent(sharedProductVersionsMatch[1]);
+        } catch {
+          throw new HttpError(400, '共享产品编号编码无效');
+        }
+        return handleAdminSharedProductVersions(req, res, productId);
+      }
+
+      if (pathname === '/api/admin/shared-sources' && method === 'GET') {
+        return handleAdminSharedSources(req, res);
+      }
+
+      if (pathname === '/api/admin/shared-sources/delete' && method === 'POST') {
+        return handleAdminDeleteSharedSource(req, res, admin);
       }
 
       if (pathname === '/api/admin/audit' && method === 'GET') {

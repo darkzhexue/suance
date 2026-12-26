@@ -1426,3 +1426,57 @@ article td:first-child {
   letter-spacing: 0.6px;
   color: #8a96a8;
 }
+
+/* Shared source detail */
+.sourceMeta {
+  margin: 0 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fbfcfc;
+}
+.sourceMeta div {
+  display: flex;
+  gap: 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.sourceMeta div:first-child {
+  border-top: 0;
+}
+.sourceMeta dt {
+  flex: none;
+  width: 72px;
+  color: #748178;
+}
+.sourceMeta dd {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  color: #273a33;
+  overflow-wrap: anywhere;
+}
+.sourceMeta dd small {
+  display: block;
+  margin-top: 3px;
+  color: #87948d;
+}
+.sourceExcerpt {
+  background: #f8faf9;
+  border: 1px solid #e6ece9;
+  border-radius: 10px;
+  padding: 13px 15px;
+  margin: 0 0 10px;
+  max-height: 46vh;
+  overflow: auto;
+  color: #263a32;
+  font-size: 13.5px;
+  line-height: 1.8;
+}
+.sourceFoot {
+  display: block;
+  color: #86938c;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}

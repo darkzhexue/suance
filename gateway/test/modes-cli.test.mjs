@@ -140,6 +140,7 @@ test('config defaults and required secret', () => {
   assert.equal(config.tenantImage, 'suance-tenant:latest');
   assert.equal(config.dockerNetwork, 'suance-net');
   assert.equal(config.sharedLibraryUrl, 'http://127.0.0.1:4101');
+  assert.equal(config.sharedProductsUrl, 'http://library-service:4101/v1/products');
   assert.equal(config.sharedDocsUrl, 'http://127.0.0.1:4102');
   assert.equal(config.tenantUid, 1000);
   assert.equal(config.tenantGid, 1000);

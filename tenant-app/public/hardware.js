@@ -80,6 +80,29 @@ export function createHardware({
     )
   const status = (p) =>
     `<span class="hwStatus st-${p.status}">${esc(statusText[p.status] || '自维护')}</span>`
+  const personName = (by) =>
+    typeof by === 'string' || typeof by === 'number'
+      ? String(by)
+      : by?.name || by?.username || by?.email || ''
+  const whenText = (v) => {
+    if (!v) return ''
+    const d = new Date(v)
+    return Number.isNaN(d.getTime())
+      ? String(v)
+      : d.toLocaleString('zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+  }
+  const updateInfo = (p) => ({ by: personName(p.updated_by), at: whenText(p.updated_at) })
+  const updateLine = (p) => {
+    const { by, at } = updateInfo(p)
+    if (by) return `最近由 ${by} 更新${at ? ' · ' + at : ''}`
+    return at ? `更新于 ${at}` : ''
+  }
   const compareBtn = (p) =>
     btn(
       compared.includes(p.id) ? '已选' : '对比',
@@ -93,10 +116,10 @@ export function createHardware({
   ) => `<section class="hwCard"><button class="hwHit" data-action="hwOpen" data-id="${p.id}">
  <div class="hwTop"><small>${icon(shapes[p.kind] || 'box', 15)} ${esc(p.family)}　/　${esc(p.kind)}</small>${status(p)}</div>
  <div class="hwMain">${pictogram(p)}<div><h2>${esc(p.name)}</h2><p>${esc(headline(p))}</p></div></div>
- <div class="hwSub">${esc(descriptor(p) || p.scene)}</div></button>
+ <div class="hwSub">${esc(descriptor(p) || p.scene)}</div>${updateLine(p) ? `<div class="hwByline">${icon('users-round', 12)}<span>${esc(updateLine(p))}</span></div>` : ''}</button>
  <div class="hwActions">${compareBtn(p)}${btn('资料与规格', 'hwOpen', '', 'hwInfo', p.id)}${canSize(p) ? btn(sizingLabel(p), 'configure', '', 'hwCalc', p.id) : btn('提问', 'hwAsk', 'messages-square', 'hwCalc', p.id)}</div></section>`
   function header() {
-    return `<div class="heading hwHeading"><div><h1>产品库 <small>${items().length} 条</small></h1><p>按型号、芯片或应用场景查找。图示仅表示产品形态。</p></div><div class="actions">${btn('导出筛选结果', 'hwExport', 'download')}${btn('新增产品', 'editProduct', 'plus', 'primary')}</div></div>`
+    return `<div class="heading hwHeading"><div><h1>产品库 <small>${items().length} 条</small></h1><p>公共产品库 · 所有租户共同维护。按型号、芯片或应用场景查找，图示仅表示产品形态；保存与移除时会校验版本。</p></div><div class="actions">${btn('导出筛选结果', 'hwExport', 'download')}${btn('新增产品', 'editProduct', 'plus', 'primary')}</div></div>`
   }
   function tabs() {
     return groups
@@ -183,9 +206,10 @@ export function createHardware({
       ['工作温度', p.temperature],
     ].filter((x) => x[1])
     const links = catalogLinks(p)
+    const sharedNote = '公共产品库 · 所有租户共同维护' + (updateLine(p) ? ' · ' + updateLine(p) : '')
     pop(
       p.name,
-      `<div class="hwDetail"><div class="hwIntro">${pictogram(p)}<div>${status(p)}　<small>${esc(p.family + ' / ' + p.kind + ' · ' + p.date)}</small><h3>${esc(p.scene || p.name)}</h3><p>${esc(p.note)}</p></div></div>
+      `<div class="hwDetail"><div class="hwIntro">${pictogram(p)}<div>${status(p)}　<small>${esc(p.family + ' / ' + p.kind + ' · ' + p.date)}</small><h3>${esc(p.scene || p.name)}</h3><p>${esc(p.note)}</p><small class="hwDetailMeta">${esc(sharedNote)}</small></div></div>
   ${actionBar(btn('维护', 'editProduct', 'square-pen', '', p.id), compareBtn(p), btn('带入对话', 'hwAsk', 'messages-square', '', p.id), canSize(p) ? btn(sizingLabel(p), 'configure', 'cpu', 'primary', p.id) : '')}
   ${p.status === 'index' || p.status === 'announced' ? '<div class="tip">本条用于定位产品和资料，缺少可选配的完整参数。请按目标型号复核用户指南、供货版本和配置工具。</div>' : ''}
   <dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
@@ -220,6 +244,7 @@ export function createHardware({
     pop(
       id ? '维护产品' : '新增产品',
       `<form id="productForm" class="formgrid" data-id="${esc(id)}">
+  <p class="hint span">公共产品库 · 所有租户共同维护。保存和移除时会校验打开时的版本；如其他租户已更新，会提示版本冲突并刷新最新数据。</p>
   ${line('完整型号', 'name', 'required')}${line('厂商', 'vendor', 'required')}${select('产品线', 'family', ['鲲鹏', '昇腾', '通用竞品', 'AI 竞品'], p.family)}${select('产品形态', 'kind', kinds, p.kind)}
   ${field('其他名称（逗号分隔）', 'aliases', (p.aliases || []).join(', '))}${line('平台，例如 950DT', 'platform')}${line('规格口径，例如单节点', 'scope')}${line('外形或封装', 'form')}
   ${select('测算方式', 'profile', profiles, p.profile, 'span')}

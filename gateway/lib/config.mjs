@@ -90,6 +90,8 @@ export function loadConfig(env = process.env) {
     cookieDomain: env.COOKIE_DOMAIN === undefined ? `.${baseDomain}` : String(env.COOKIE_DOMAIN),
     cookieSecure: boolValue(env.COOKIE_SECURE, true),
     sharedLibraryUrl: String(env.SHARED_LIBRARY_URL || 'http://127.0.0.1:4101'),
+    sharedLibraryAdminUrl: String(env.SHARED_LIBRARY_ADMIN_URL || ''),
+    sharedProductsUrl: String(env.SHARED_PRODUCTS_URL || 'http://library-service:4101/v1/products'),
     sharedDocsUrl: String(env.SHARED_DOCS_URL || 'http://127.0.0.1:4102'),
     sharedDocsAdminUrl: String(env.SHARED_DOCS_ADMIN_URL || 'http://127.0.0.1:4102'),
     sharedBrowserUrl: String(env.SHARED_BROWSER_URL || 'http://suance-browser:4103'),

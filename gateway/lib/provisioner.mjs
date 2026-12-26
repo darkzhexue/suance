@@ -203,6 +203,8 @@ export function createProvisioner({ config, store, runner }) {
       '-e',
       `SHARED_LIBRARY_URL=${config.sharedLibraryUrl}`,
       '-e',
+      `SHARED_PRODUCTS_URL=${config.sharedProductsUrl}`,
+      '-e',
       `SHARED_DOCS_URL=${config.sharedDocsUrl}`,
       '-e',
       `SHARED_SERVICE_TOKEN=${config.sharedServiceToken}`,

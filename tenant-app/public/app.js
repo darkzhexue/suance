@@ -8,6 +8,7 @@ import {
   norm,
 } from './product-model.js'
 import { createStudio } from './studio.js'
+import { createMemoryUI } from './memory.js'
 import { chip } from './chip.js'
 import { marked } from './marked.js'
 import DOMPurify from './purify.js'
@@ -141,9 +142,9 @@ function download(name, blob) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 3000)
 }
-async function api(url, body, raw = false, tries = 0) {
+async function api(url, body, raw = false, tries = 0, method = '') {
   const res = await fetch('./api/' + url, {
-    method: body ? 'POST' : 'GET',
+    method: method || (body ? 'POST' : 'GET'),
     headers: {
       'X-Compute': '1',
       'X-Space': localStorage.getItem('schub.space') || 'demo',
@@ -160,9 +161,11 @@ async function api(url, body, raw = false, tries = 0) {
     if (res.status === 503 && data.starting && tries < 25) {
       say(data.error || '工作区正在启动，请稍后…')
       await new Promise((resolve) => setTimeout(resolve, 1000))
-      return api(url, body, raw, tries + 1)
+      return api(url, body, raw, tries + 1, method)
     }
-    throw Error(res.status === 429 ? '操作频繁，请稍后重试' : data.error || '请求失败')
+    const error = Error(res.status === 429 ? '操作频繁，请稍后重试' : data.error || '请求失败')
+    error.status = res.status
+    throw error
   }
   return raw ? res.blob() : res.json()
 }
@@ -194,11 +197,12 @@ const menu = {
   sources: ['资料库', 'library-big'],
   docs: ['文档中心', 'file-text'],
   skills: ['技能管理', 'blocks'],
+  memory: ['记忆系统', 'brain'],
   settings: ['系统设置', 'settings'],
 }
 function navigate(to) {
   if (to === 'chat') return studio.open()
-  if (to === 'plugins' || to === 'market') return studio.open({ panel: to })
+  if (to === 'plugins' || to === 'market' || to === 'memory') return studio.open({ panel: to })
   studio.leave()
   if (!menu[to]) return
   if (!['size', 'compare'].includes(to)) assistantTask = ''
@@ -230,7 +234,7 @@ function draw() {
   const date = new Date(state.today + 'T12:00:00')
   document.title = menu[active][0] + ' · 算策'
   root.innerHTML = `<div id="scrim" data-action="menu"></div><aside><div class="brand"><img width="39" height="39" src="./mark.svg"><div>算策<small>计算行销工作台</small><em class="ver">v${esc(state.appVersion || '3.0.0')}</em></div></div>
- <nav>${nav('chat')}<h5>DSH</h5>${['plugins', 'market'].map(nav).join('')}${nav('home')}<h5>业务空间</h5>${['size', 'compare', 'tech', 'sales'].map(nav).join('')}<h5>资源中心</h5>${['products', 'sources', 'docs', 'skills'].map(nav).join('')}</nav>
+ <nav>${nav('chat')}<h5>DSH</h5>${['plugins', 'market'].map(nav).join('')}${nav('home')}<h5>业务空间</h5>${['size', 'compare', 'tech', 'sales'].map(nav).join('')}<h5>资源中心</h5>${['products', 'sources', 'docs', 'skills', 'memory'].map(nav).join('')}</nav>
  <div class="sidefoot">${nav('settings')}<div class="role"><b>${esc(Array.from(state.user || '行')[0].toUpperCase())}</b><div>${esc(state.user || '行销经理')}<small>政企业务 · 计算</small></div>${state.login || state.gateway ? btn('', 'logout', 'log-out', 'bare') : ''}</div></div></aside>
  <main><header><button class="bare" data-action="menu" aria-label="折叠菜单">${icon('panel-left')}</button><i></i><strong>${menu[active][0]}</strong><div class="spacer"></div>
  <button class="search" data-action="search">${icon('search', 16)} 搜索产品、商机、资料<kbd>Ctrl K</kbd></button>
@@ -429,6 +433,24 @@ async function explain(id) {
   navigate('tech')
 }
 
+const personName = (by) =>
+  typeof by === 'string' || typeof by === 'number'
+    ? String(by)
+    : by?.name || by?.username || by?.email || ''
+const tagsOf = (x) => {
+  const raw = Array.isArray(x?.tags) ? x.tags : typeof x?.tags === 'string' ? x.tags.split(/[,，]/) : []
+  return raw
+    .map((t) => String(t ?? '').trim())
+    .filter(Boolean)
+}
+const sourceUpdatedText = (d) => {
+  const name = personName(d.updated_by)
+  const at = stamp(d.updated_at)
+  if (name && at) return `${name} 更新于 ${at}`
+  if (name) return `${name} 更新`
+  if (at) return `更新于 ${at}`
+  return ''
+}
 function sourcesPage() {
   const refs = searchProducts(state.products, '').flatMap((p) =>
     catalogLinks(p).map((x) => ({
@@ -444,23 +466,47 @@ function sourcesPage() {
   return (
     page(
       '资料库',
-      '检索厂商文档，提取公开网页与 PDF 中的规格证据；也可在对话中让算策把检索到的权威资料收录到这里。',
+      '共享资料库（所有租户共同维护）。检索厂商文档，提取公开网页与 PDF 中的规格证据；也可在对话中让算策把检索到的权威资料收录到这里。',
       btn('采集链接', 'capture', 'plus', 'primary'),
     ) +
     `<section class="panel pad"><form id="webForm" class="filters">
  ${field('关键词（仅填写公开型号或技术名）', 'query', query, 'search', 'required')}${select('原厂站点', 'domain', state.domains)}${submit('联网检索', 'search')}</form>
  <p class="hint">提交后通过内置联网搜索（Bing / 360，配置 Brave Search Key 时优先 Brave）检索指定域名；也可直接采集官网链接。</p><div id="webResult"></div></section>
- <section class="panel pad"><div class="line"><h2>本地索引 · ${list.length}</h2>${searchBox('筛选标题和摘录')}</div>
+ <section class="panel pad"><div class="line"><h2>资料索引 · ${list.length}</h2>${searchBox('筛选标题和摘录')}</div>
+ <p class="hint">共享资料库（所有租户共同维护）：共享资料可编辑、更新或删除，修改后其他租户会看到最新版本；个人补录与原厂目录入口同样保留在这里。</p>
  ${
    list
-     .map(
-       (
-         d,
-       ) => `<div class="resource">${icon('file-text', 21)}<div class="grow">${link(d.url, d.title)}${d.shared ? ' ' + tag('共享', 2) : ''}<small>${esc(d.edition || hostOf(d.url))} · ${esc(d.date)} · ${d.shared ? '共享资料' : d.id ? '已收录' : '原厂入口'}</small></div>
- ${d.id ? btn('摘录', 'sourceDetail', 'book-open', '', d.id) : ''}${d.product && !d.id ? btn('查看型号', 'hwOpen', 'book-open', '', d.product) : ''}${btn('提取', 'capture', 'scan-search', '', d.url)}</div>`,
-     )
+     .map((d) => {
+       const parts = [
+         d.edition || hostOf(d.url),
+         d.date,
+         d.shared ? '共享资料' : d.id ? '已收录' : '原厂入口',
+         sourceUpdatedText(d),
+         tagsOf(d).length ? tagsOf(d).map((t) => '#' + t).join(' ') : '',
+       ].filter(Boolean)
+       return `<div class="resource">${icon('file-text', 21)}<div class="grow">${link(d.url, d.title)}${d.shared ? ' ' + tag('共享', 2) : ''}<small>${parts.map(esc).join(' · ')}</small></div>
+ ${d.id ? btn('摘录', 'sourceDetail', 'book-open', '', d.id) : ''}${d.id ? btn('编辑', 'sourceEdit', 'pencil-line', '', d.id) : ''}${d.product && !d.id ? btn('查看型号', 'hwOpen', 'book-open', '', d.product) : ''}${btn('提取', 'capture', 'scan-search', '', d.url)}</div>`
+     })
      .join('') || noData('未找到资料')
  }</section>`
+  )
+}
+function editSource(d = {}) {
+  const products = [['', '不关联'], ...modelOpts()]
+  if (d.product && !products.some(([k]) => k === d.product)) products.push([d.product, d.product])
+  pop(
+    '编辑资料',
+    `<form id="sourceEditForm" class="stack" data-id="${esc(d.id || '')}">
+      ${field('标题', 'title', d.title || '', 'text', 'required maxlength="180"')}
+      ${field('来源链接（HTTPS）', 'url', d.url || '', 'url', 'required placeholder="https://"')}
+      ${field('版本 / 页码 / 版次（可选）', 'edition', d.edition || '', 'text', 'maxlength="100" placeholder="例如：v3.2 第 18 页"')}
+      ${select('关联产品（可选）', 'product', products, d.product || '')}
+      ${field('标签（可选，逗号分隔）', 'tags', tagsOf(d).join(', '), 'text', 'maxlength="300" placeholder="例如：政务云, 算力, 白皮书"')}
+      ${area('原文摘录', 'excerpt', d.excerpt || '', 8)}
+      <p class="hint">保存会更新所有租户共享的资料库；如其他租户已先行修改，系统会提示版本冲突并刷新最新内容。</p>
+      ${actions(btn('取消', 'dismiss'), submit('保存资料', 'check'))}
+    </form>`,
+    true,
   )
 }
 function capture(url = '') {
@@ -869,6 +915,29 @@ async function submitForm(f) {
     }
     case 'evidence':
       return save('sources', null, { ...o, url: evidence.url, hash: evidence.hash })
+    case 'sourceEditForm': {
+      const old = find('sources', f.dataset.id)
+      if (!old) throw Error('资料不存在或已更新，请刷新后重试')
+      const tags = String(o.tags || '')
+        .split(/[,，]/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+      await api('save/sources', {
+        id: old.id,
+        version: old.version ?? 0,
+        title: o.title,
+        url: o.url,
+        excerpt: o.excerpt || '',
+        edition: o.edition || '',
+        product: o.product || '',
+        tags,
+      })
+      await refresh()
+      close()
+      draw()
+      say('资料已更新，其他租户会看到最新版本')
+      return
+    }
   }
 }
 function allTasks() {
@@ -1022,11 +1091,35 @@ async function click(a, id, el) {
     case 'sourceDetail': {
       const d = find('sources', id)
       if (!d) return say('资料不存在或已更新')
+      const tags = tagsOf(d)
+      const updatedBy = personName(d.updated_by) || '—'
+      const updatedAt = stamp(d.updated_at) || d.date || '—'
+      const foot = [
+        d.shared ? '共享资料 · 所有租户可编辑' : '已收录',
+        d.date ? '收录于 ' + stamp(d.date) : '',
+        d.hash ? 'SHA-256 ' + d.hash : '',
+        d.origin === 'chat' ? '对话收录 · 可在对话中用 library_search 引用' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
       return pop(
-        d.title,
-        `${link(d.url, '打开原文')}<p>${esc(d.edition || (d.shared ? hostOf(d.url) : ''))} · ${esc(d.date)}${d.shared ? ' · 共享资料 · 只读' : ''}</p><pre>${esc(d.excerpt || '')}</pre><small>${d.shared ? '共享资料只读，可整理为自己的本地草稿' : d.hash ? 'SHA-256 ' + esc(d.hash) : d.origin === 'chat' ? '对话收录 · 可在对话中用 library_search 引用' : '手动录入'}</small>${actions(d.shared ? '' : btn('删除', 'remove', '', 'danger', 'sources/' + d.id), btn('整理成文', 'fromSource', 'file-text', 'primary', id))}`,
+        d.title || '资料详情',
+        `<dl class="sourceMeta">
+          <div><dt>来源</dt><dd>${link(d.url, '打开原文')}${d.edition ? `<small>${esc(d.edition)}</small>` : ''}</dd></div>
+          <div><dt>更新人</dt><dd>${esc(updatedBy)}</dd></div>
+          <div><dt>更新时间</dt><dd>${esc(updatedAt)}</dd></div>
+          ${tags.length ? `<div><dt>标签</dt><dd>${tags.map((t) => tag(t, 2)).join(' ')}</dd></div>` : ''}
+        </dl>
+        <pre class="sourceExcerpt">${esc(d.excerpt || '暂无摘录内容。')}</pre>
+        <small class="sourceFoot">${esc(foot)}</small>
+        ${actions(btn('编辑', 'sourceEdit', 'pencil-line', '', d.id), btn('删除', 'remove', '', 'danger', 'sources/' + d.id), btn('整理成文', 'fromSource', 'file-text', 'primary', id))}`,
         true,
       )
+    }
+    case 'sourceEdit': {
+      const d = find('sources', id)
+      if (!d) return say('资料不存在或已更新')
+      return editSource(d)
     }
     case 'fromSource': {
       const r = find('sources', id)
@@ -1126,6 +1219,13 @@ async function handle(fn, button) {
   try {
     await fn()
   } catch (e) {
+    if (e.status === 409 && !studio.visible()) {
+      say((e.message || '版本冲突') + '，已刷新为最新数据，请重新打开后重试')
+      await refresh().catch(() => {})
+      close()
+      draw()
+      return
+    }
     if (e.message) say(e.message)
   } finally {
     if (button) {
@@ -1234,13 +1334,14 @@ async function start() {
     if (key === 'tech') return explain(product)
     if (key.startsWith('c/')) return studio.open({ id: key.slice(2) })
     if (key.startsWith('d/')) return studio.open({ doc: find('docs', key.slice(2)) })
-    if (key === 'plugins' || key === 'market') return studio.open({ panel: key })
+    if (key === 'plugins' || key === 'market' || key === 'memory') return studio.open({ panel: key })
     if (Object.hasOwn(menu, key)) return navigate(key)
     return studio.open()
   }
   await openRoute()
   remindModelKey()
 }
+const memoryUI = createMemoryUI({ api, get: () => state, icon, esc, md, say })
 const studio = createStudio({
   $,
   root,
@@ -1256,6 +1357,7 @@ const studio = createStudio({
   btn,
   download,
   handle,
+  memoryUI,
   get: () => state,
   refresh,
   navigate,

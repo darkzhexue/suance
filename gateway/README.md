@@ -54,10 +54,12 @@
 | `REGISTRATION_MODE` | `approval` | `approval`（需审核）\| `open`（注册即开通）\| `closed`（关闭注册） |
 | `COOKIE_DOMAIN` | `.${BASE_DOMAIN}` | 设为空串则不输出 `Domain`（本地/测试用） |
 | `COOKIE_SECURE` | `1` | `1/true` 输出 `Secure`；`0` 关闭 |
-| `SHARED_LIBRARY_URL` | `http://127.0.0.1:4101` | 透传给租户容器 |
+| `SHARED_LIBRARY_URL` | `http://127.0.0.1:4101` | 透传给租户容器的共享资料库地址（`/v1/items` 完整地址或服务基址） |
+| `SHARED_LIBRARY_ADMIN_URL` | 空（回退 `SHARED_LIBRARY_URL`） | 网关宿主机访问共享资料库/产品库的地址（门户管理接口使用；当 `SHARED_LIBRARY_URL` 为容器内地址时设置，如 `http://127.0.0.1:4101`） |
+| `SHARED_PRODUCTS_URL` | `http://library-service:4101/v1/products` | 透传给租户容器的共享产品库地址；与 `SHARED_LIBRARY_URL` 同时配置时租户启用协作模式（公共产品/共享资料可写） |
 | `SHARED_DOCS_URL` | `http://127.0.0.1:4102` | 透传给租户容器 |
-| `SHARED_SERVICE_TOKEN` | 空 | 透传给租户容器；用于读取共享服务与网关管理列表；错误信息中自动脱敏 |
-| `SHARED_ADMIN_TOKEN` | 空 | 共享文档库管理令牌（仅网关使用，**不要传给租户容器**）；用于发布/删除共享文档 |
+| `SHARED_SERVICE_TOKEN` | 空 | 透传给租户容器；用于读取/协作写入共享服务与网关管理列表；错误信息中自动脱敏 |
+| `SHARED_ADMIN_TOKEN` | 空 | 共享文档库/资料库管理令牌（仅网关使用，**不要传给租户容器**）；用于发布/删除共享文档与删除共享资料 |
 | `SHARED_DOCS_ADMIN_URL` | `http://127.0.0.1:4102` | 网关宿主机访问 `docs-service` 的地址（用于管理接口与后台列表） |
 | `TENANT_UID` / `TENANT_GID` | `1000` / `1000` | 容器运行用户；root 运行时数据目录 chown 到该 UID/GID |
 | `DOCKER_BIN` | `docker` | docker 可执行文件；测试可指向 `.mjs` 假 docker |
@@ -115,7 +117,7 @@ node gateway/cli.mjs create-user admin '<强密码>' --admin
 
 ## 门户与 API
 
-门户为单页内联 HTML/CSS/JS：登录、注册（`closed` 时隐藏）、工作区卡片、管理员面板（用户列表/审核/禁用/启用/重新开通/重启/停止/启动/重置密码/创建用户/邀请码/审计日志）。
+门户为单页内联 HTML/CSS/JS：登录、注册（`closed` 时隐藏）、工作区卡片、管理员面板（用户列表/审核/禁用/启用/重新开通/重启/停止/启动/重置密码/创建用户/邀请码/审计日志/全部租户文档/共享文档库/公共产品库（列表、版本、隐藏、恢复、删除）/共享资料库（列表、删除））。
 
 **CSRF 规则**：门户写操作（`POST/PATCH/DELETE /api/*`）必须带 `Content-Type: application/json`，且 `Origin`（或 `Referer`）主机必须等于 `PORTAL_HOST`；否则 403/415。浏览器 `fetch` 同源 POST 会自动带 `Origin`；脚本调用管理员 API 时需手动加 `-H "Origin: https://${PORTAL_HOST}" -H "Content-Type: application/json"`。
 
@@ -130,6 +132,13 @@ node gateway/cli.mjs create-user admin '<强密码>' --admin
 | `POST /api/admin/users/:name/action` | `{action, password?}`，见下表 |
 | `GET /api/admin/audit?limit=100` | 审计日志（最多 500 条） |
 | `GET/POST /api/admin/invites` | 列出 / 生成邀请码（`{hours}` 1–2160，默认 72） |
+| `GET /api/admin/shared-products` | 公共产品库列表（含隐藏；`{products}`），代理 library-service `GET /v1/products?includeHidden=1` |
+| `POST /api/admin/shared-products` | 保存共享产品（产品对象 + 可选 `baseVersion`）；成功 `{ok:true,product}`；版本冲突 409 `{ok:false,error:"版本冲突：该产品已被其他租户修改",item?}`；写审计 `save-shared-product` |
+| `POST /api/admin/shared-products/delete` | `{id, restore?}` 软删除（隐藏）共享产品，`restore:true` 时改为恢复；写审计 |
+| `POST /api/admin/shared-products/restore` | `{id}` 恢复共享产品；写审计 `restore-shared-product` |
+| `GET /api/admin/shared-products/:id/versions` | 公共产品版本历史（`{versions}`），含快照与操作者 |
+| `GET /api/admin/shared-sources` | 共享资料库列表（含隐藏；`{sources}`），代理 library-service `GET /v1/items?includeHidden=1&limit=500` |
+| `POST /api/admin/shared-sources/delete` | `{id}` 删除共享资料（配置 `SHARED_ADMIN_TOKEN` 时硬删除，否则软删除）；写审计 `delete-shared-source` |
 
 管理员动作：
 
@@ -157,7 +166,7 @@ node gateway/cli.mjs create-user admin '<强密码>' --admin
 4. `docker inspect` 判断容器：存在且运行 → 直接复用；存在但停止 → `docker start`；不存在 → `docker run`。
 5. 容器参数（节选）：
    `--restart unless-stopped --network suance-net -p 127.0.0.1:<port>:3867 --memory 320m --cpus 0.5 --pids-limit 64 --read-only --tmpfs /tmp:rw,size=64m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 -v <dir>:/data`
-   环境变量：`DATA_DIR=/data`、`NODE_ENV=production`、`HOST=0.0.0.0`、`PORT=3867`、`GATEWAY_AUTH_SECRET`、`TENANT_USER=<name>`、`SHARED_LIBRARY_URL`、`SHARED_DOCS_URL`、`SHARED_SERVICE_TOKEN`、`NODE_OPTIONS=--max-old-space-size=192`。
+   环境变量：`DATA_DIR=/data`、`NODE_ENV=production`、`HOST=0.0.0.0`、`PORT=3867`、`GATEWAY_AUTH_SECRET`、`TENANT_USER=<name>`、`SHARED_LIBRARY_URL`、`SHARED_PRODUCTS_URL`、`SHARED_DOCS_URL`、`SHARED_SERVICE_TOKEN`、`NODE_OPTIONS=--max-old-space-size=192`。
 
 Docker 错误信息会先脱敏（替换密钥值与 `KEY=value` 形式）再写入 `last_error`/审计/响应，不会输出完整环境变量。注意 `docker run -e` 会使密钥短暂出现在宿主机进程参数中（规范要求，需宿主机 shell 权限才能看到）。
 

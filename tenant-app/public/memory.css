@@ -1,0 +1,1032 @@
+/* Memory system panel and chat memory UI */
+.memPage {
+  max-width: 1120px;
+}
+.memSummary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: linear-gradient(135deg, #f2faf6, #f8fbfa);
+  border: 1px solid #cfe5dc;
+  border-radius: 14px;
+  padding: 12px 15px;
+  margin: 0 0 14px;
+}
+.memSummaryMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #155a47;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.memSummaryMain .ic {
+  color: #137561;
+  flex: none;
+}
+.memSummaryMain span {
+  overflow-wrap: anywhere;
+}
+.memSummary small {
+  color: #6f8179;
+  font-size: 11.5px;
+  line-height: 1.6;
+  padding-left: 24px;
+}
+.memSummary.over {
+  background: linear-gradient(135deg, #fdf6ec, #fefaf4);
+  border-color: #ecd7b7;
+}
+.memSummary.over .memSummaryMain {
+  color: #8a5318;
+}
+.memSummary.over .memSummaryMain .ic {
+  color: #b57622;
+}
+.memSummary.over small {
+  color: #8b6d47;
+}
+
+.memTabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: #edf3f0;
+  border: 1px solid #e1e9e5;
+  padding: 4px;
+  border-radius: 12px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0 0 16px;
+  scrollbar-width: thin;
+}
+.memTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: #5a6d64;
+  border-radius: 9px;
+  padding: 7px 13px;
+  font-size: 13px;
+  white-space: nowrap;
+  flex: none;
+}
+.memTab:hover {
+  background: #e5eeea;
+  color: #245545;
+  border: 0;
+}
+.memTab.on,
+.memTab.on:hover {
+  background: #fff;
+  color: #0d6853;
+  font-weight: 600;
+  box-shadow: 0 1px 4px #163e2c14;
+  border: 0;
+}
+.memTab .ic {
+  opacity: 0.8;
+}
+
+.memPanelCard {
+  background: #fff;
+  border: 1px solid #e2e9e6;
+  border-radius: 16px;
+  padding: 17px 18px 20px;
+  box-shadow: 0 2px 8px #13281f05;
+}
+.memBar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.memBar > div:first-child {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.memBar b {
+  display: block;
+  font-size: 15px;
+  color: #1e332b;
+  line-height: 1.5;
+}
+.memBar small {
+  display: block;
+  margin-top: 3px;
+  color: #78877f;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.memBarActs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+.memBarActs .skillToggle {
+  margin-right: 2px;
+}
+
+.memNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: #f5f9f7;
+  border: 1px solid #ddeae3;
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin: 0 0 12px;
+  color: #526b5f;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.memNotice .ic {
+  color: #4e8b76;
+  margin-top: 2px;
+  flex: none;
+}
+.memError {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fdf4f0;
+  border: 1px solid #f0d6cc;
+  color: #8f442d;
+  border-radius: 11px;
+  padding: 9px 12px;
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.memError > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memError .pBtn {
+  flex: none;
+}
+
+.memList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.memRow {
+  border: 1px solid #e3eae6;
+  border-radius: 12px;
+  background: #fff;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color .16s, background .16s, box-shadow .16s;
+}
+.memRow:hover {
+  border-color: #bcd5ca;
+  box-shadow: 0 2px 8px #173c2b08;
+}
+.memRow.off {
+  background: #fafbfb;
+  border-style: dashed;
+  border-color: #dde5e1;
+}
+.memRow.off .memRowMain,
+.memRow.off .memRowFoot {
+  opacity: 0.6;
+}
+.memRow.memFocus,
+.memSpaceItem.memFocus {
+  border-color: #3f9a82;
+  box-shadow: 0 0 0 3px #dff1e9;
+  animation: memFocusPulse 2.2s ease-out 1;
+}
+@keyframes memFocusPulse {
+  0% { box-shadow: 0 0 0 0 #2e8d74a6; }
+  60% { box-shadow: 0 0 0 7px #2e8d741f; }
+  100% { box-shadow: 0 0 0 3px #dff1e9; }
+}
+.memRowHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.memRowHead > .skillToggle {
+  flex: none;
+  margin-top: 1px;
+}
+.memRowMain {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: #263a31;
+  overflow-wrap: anywhere;
+}
+.memRowMain.memRowText {
+  white-space: pre-wrap;
+}
+.memRowMain h4 {
+  margin: 0 0 3px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f332b;
+  line-height: 1.55;
+  white-space: normal;
+}
+.memRowMain p {
+  margin: 0;
+  font-size: 12.8px;
+  line-height: 1.65;
+  color: #5a6c64;
+  white-space: normal;
+}
+.memEntryContent {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #42574e;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.memRowTags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+  white-space: normal;
+}
+.memRowTags small {
+  color: #86948d;
+  font-size: 11.5px;
+}
+.memRowActions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+}
+.memRowActions .iconOnly {
+  padding: 6px;
+  color: #6e7e77;
+}
+.memRowActions .iconOnly:hover {
+  background: #edf5f1;
+  color: #0f6854;
+}
+.memRowActions .dangerIcon:hover {
+  background: #fbeeea;
+  color: #b04b31;
+}
+.memRowFoot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-left: 2px;
+  min-height: 24px;
+}
+.memInlineSelect {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #6d7f77;
+  flex: none;
+}
+.memInlineSelect select {
+  width: auto;
+  min-width: 58px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  border-color: #dbe5e0;
+  background: #fbfdfc;
+  color: #2d4339;
+}
+.memMeta {
+  color: #8a9791;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.memOffTag {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #76837d;
+  background: #eef2f0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.memCount {
+  color: #7a8982;
+  font-size: 12px;
+  white-space: nowrap;
+  flex: none;
+}
+.memToolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.memToolbar .pSearch {
+  max-width: none;
+}
+.memTags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.memTags span {
+  display: inline-block;
+  font-size: 11px;
+  color: #547065;
+  background: #f0f6f3;
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.memImp {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 1.4;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.memImp.imp-high {
+  color: #9b4d1b;
+  background: #fbefe4;
+}
+.memImp.imp-medium {
+  color: #1b6652;
+  background: #e6f3ed;
+}
+.memImp.imp-low {
+  color: #65746d;
+  background: #eef2f0;
+}
+
+/* Memory spaces */
+.memSpacesLayout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.memSpacesList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.memSpaceItem {
+  border: 1px solid #e2e9e5;
+  border-radius: 12px;
+  background: #fff;
+  padding: 6px 9px 8px;
+  min-width: 0;
+  transition: border-color .16s, background .16s, box-shadow .16s;
+}
+.memSpaceItem:hover {
+  border-color: #bcd5ca;
+}
+.memSpaceItem.on {
+  border-color: #7dbba7;
+  background: #f4faf7;
+  box-shadow: 0 2px 9px #174f3820;
+}
+.memSpaceItem.off {
+  background: #fafbfb;
+  border-style: dashed;
+}
+.memSpaceItem.off .memSpacePick strong,
+.memSpaceItem.off .memSpacePick small {
+  opacity: 0.62;
+}
+.memSpacePick {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 6px 5px 7px;
+  text-align: left;
+  white-space: normal;
+  color: #20362c;
+  border-radius: 8px;
+}
+.memSpacePick:hover {
+  background: #eaf5ef;
+  color: #114f3e;
+  border: 0;
+}
+.memSpacePick strong {
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.memSpacePick small {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #7b8982;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.memSpaceCount {
+  font-size: 11px;
+  color: #6f8f82;
+  background: #edf5f1;
+  border-radius: 999px;
+  padding: 1px 7px;
+  margin-top: 2px;
+}
+.memSpaceItemFoot {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-top: 5px;
+  border-top: 1px solid #eef3f0;
+}
+.memSpaceItemFoot .skillToggle {
+  padding: 3px 7px 3px 3px;
+  font-size: 10.5px;
+}
+.memSpaceItemFoot .iconOnly {
+  padding: 5px;
+  color: #6e7e77;
+}
+.memSpaceItemFoot .iconOnly:hover {
+  background: #e8f2ed;
+  color: #0f6854;
+}
+.memSpaceItemFoot .dangerIcon:hover {
+  background: #fbeeea;
+  color: #b04b31;
+}
+.memSpaceMain {
+  min-width: 0;
+  border-left: 1px solid #edf2ef;
+  padding-left: 16px;
+}
+.memSpaceHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.memSpaceHead > div:first-child {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.memSpaceHead h3 {
+  margin: 0 0 3px;
+  font-size: 16px;
+  color: #1d332a;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.memSpaceHead p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #76857e;
+  overflow-wrap: anywhere;
+}
+.memDimmed {
+  opacity: 0.58;
+  filter: grayscale(0.25);
+}
+
+/* Memory skills */
+.memSkillGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 12px;
+}
+.memSkillCard {
+  padding: 14px 14px 12px;
+  gap: 12px;
+}
+.memSkillCard.off {
+  background: #fafbfb;
+  border-style: dashed;
+}
+.memSkillCard.off .pIcon,
+.memSkillCard.off .pMeta {
+  opacity: 0.58;
+}
+.memSkillFoot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+.memSkillFoot code {
+  font: 11px/1.4 Consolas, monospace;
+  color: #557067;
+  background: #f2f6f4;
+  border-radius: 5px;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+.memSkillFoot .pBtn {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+/* Memory settings */
+.memSettingsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.memSettingRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border: 1px solid #e2e9e5;
+  border-radius: 12px;
+  background: #fff;
+  padding: 11px 13px;
+  min-width: 0;
+  cursor: pointer;
+}
+.memSettingRow:hover {
+  border-color: #bcd5ca;
+  background: #fbfdfc;
+}
+.memSettingRow > div {
+  min-width: 0;
+}
+.memSettingRow b {
+  display: block;
+  font-size: 13.5px;
+  color: #20362c;
+  line-height: 1.5;
+}
+.memSettingRow small {
+  display: block;
+  margin-top: 2px;
+  color: #7a8982;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.memSettingRow input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: #137561;
+  margin: 0;
+}
+.memSubTitle {
+  margin: 18px 0 9px;
+  font-size: 13.5px;
+  color: #243d32;
+}
+.memBudgetGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.memField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: #40564b;
+}
+.memField > span {
+  font-weight: 600;
+  color: #30473c;
+  font-size: 12.5px;
+}
+.memField input,
+.memField select,
+.memField textarea {
+  border: 1px solid #d8e2dd;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  width: 100%;
+  background: #fff;
+  color: #24362e;
+}
+.memField input:focus,
+.memField select:focus,
+.memField textarea:focus,
+.memInlineSelect select:focus {
+  outline: 0;
+  border-color: #4f9a84;
+  box-shadow: 0 0 0 3px #e7f3ee;
+}
+.memField small {
+  color: #85938c;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.memField textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+.memField textarea.memMarkdown {
+  font: 12.5px/1.7 Consolas, 'Microsoft YaHei', monospace;
+  min-height: 250px;
+  color: #263d33;
+  background: #fcfdfd;
+}
+.memForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.memFormRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.memFormRow3 {
+  grid-template-columns: 1.2fr 0.7fr auto;
+  align-items: end;
+}
+.memFormRow .memCheck {
+  margin-bottom: 7px;
+}
+.memCheck {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: #3d5448;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.memCheck input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: #137561;
+  margin: 0;
+}
+.memHint {
+  margin: 0;
+  color: #7d8c85;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+.memModal .pBtn {
+  font-size: 13px;
+}
+.memModalActs {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #eef3f0;
+}
+.memStorageNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  background: #f8faf9;
+  border: 1px dashed #d4e1da;
+  border-radius: 12px;
+  padding: 11px 13px;
+  margin-top: 12px;
+  color: #556c61;
+}
+.memStorageNote .ic {
+  color: #5d8f7e;
+  margin-top: 2px;
+  flex: none;
+}
+.memStorageNote b {
+  display: block;
+  font-size: 12.5px;
+  color: #314b3f;
+  margin-bottom: 2px;
+}
+.memStorageNote small {
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: #7e8c85;
+}
+.memSettingsActs {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.memErrorState {
+  background: #fff;
+  border: 1px solid #e2e9e6;
+  border-radius: 16px;
+}
+
+/* Document revisions */
+.memRevisions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.memRevCurrent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f3faf6;
+  border: 1px solid #d5e9df;
+  border-radius: 12px;
+  padding: 11px 13px;
+}
+.memRevCurrent > span:first-child {
+  min-width: 0;
+}
+.memRevCurrent b {
+  display: block;
+  font-size: 13.5px;
+  color: #155d4a;
+}
+.memRevCurrent small {
+  display: block;
+  margin-top: 2px;
+  color: #75877f;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.memRevList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.memRevRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border: 1px solid #e3eae6;
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: #fff;
+}
+.memRevInfo {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.memRevInfo b {
+  font-size: 13px;
+  color: #1a6450;
+  background: #e9f4ef;
+  border-radius: 6px;
+  padding: 2px 7px;
+  flex: none;
+}
+.memRevInfo span {
+  font-size: 13px;
+  color: #2c4338;
+  overflow-wrap: anywhere;
+}
+.memRevInfo small {
+  font-size: 11.5px;
+  color: #84928b;
+  flex: 1 1 100%;
+}
+.memRevActs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+  max-width: 100%;
+}
+.memRevPreview {
+  font-size: 12px;
+  color: #476055;
+  max-width: 100%;
+}
+.memRevPreview summary,
+.memRevCurrentBody summary {
+  cursor: pointer;
+  color: #1a6a55;
+  font-size: 12.5px;
+  padding: 5px 2px;
+}
+.memRevPreview[open],
+.memRevCurrentBody[open] {
+  flex-basis: 100%;
+}
+.memRevPreview article,
+.memRevCurrentBody article {
+  margin-top: 8px;
+  background: #f8faf9;
+  border: 1px solid #e8efeb;
+  border-radius: 10px;
+  padding: 10px 13px;
+  max-height: 360px;
+  overflow: auto;
+}
+.memRevCurrentBody {
+  border-top: 1px solid #eef3f0;
+  padding-top: 2px;
+}
+.memSkillView {
+  background: #f8faf9;
+  border: 1px solid #e6ede9;
+  border-radius: 11px;
+  padding: 4px 14px;
+  max-height: 56vh;
+  overflow: auto;
+}
+
+/* Chat memory refs and save-turn */
+.memRefs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 10px 0 2px;
+  padding: 7px 10px;
+  background: #f6faf8;
+  border: 1px solid #e0ece6;
+  border-radius: 11px;
+}
+.memRefsHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #4d6d60;
+  white-space: nowrap;
+  flex: none;
+}
+.memRefsHead .ic {
+  color: #2e826b;
+}
+.memRefsChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.memRefChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(280px, 100%);
+  padding: 3px 9px 3px 4px;
+  border: 1px solid #dce8e2;
+  border-radius: 999px;
+  background: #fff;
+  color: #315449;
+  font-size: 11.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.memRefChip:hover {
+  border-color: #8cc2ae;
+  background: #f2faf6;
+  color: #0d5f4b;
+}
+.memRefChip em {
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  flex: none;
+  background: #e9f3ee;
+  color: #1b6954;
+}
+.memRefChip.act-injected em {
+  background: #e4f3ec;
+  color: #12644f;
+}
+.memRefChip.act-recalled em {
+  background: #e8f1fa;
+  color: #2f628f;
+}
+.memRefChip.act-read em {
+  background: #eff2f1;
+  color: #566a62;
+}
+.memRefChip.act-written em {
+  background: #fdf1e4;
+  color: #92571c;
+}
+.memRefChip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Modal turn form */
+.memTurnModal .memForm {
+  gap: 13px;
+}
+.memTurnModal .memFormRow {
+  grid-template-columns: 1.1fr 0.9fr;
+}
+.memModal [hidden] {
+  display: none !important;
+}
+
+@media (max-width: 860px) {
+  .memSpacesLayout {
+    grid-template-columns: 1fr;
+  }
+  .memSpaceMain {
+    border-left: 0;
+    border-top: 1px solid #edf2ef;
+    padding-left: 0;
+    padding-top: 14px;
+  }
+  .memSettingsGrid,
+  .memBudgetGrid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .memPanelCard {
+    padding: 14px 12px 16px;
+  }
+  .memBar {
+    gap: 10px;
+  }
+  .memBarActs {
+    width: 100%;
+  }
+  .memRow {
+    padding: 10px 10px;
+  }
+  .memRowHead {
+    flex-wrap: wrap;
+  }
+  .memRowMain {
+    flex-basis: calc(100% - 100px);
+  }
+  .memRowActions {
+    margin-left: auto;
+  }
+  .memFormRow,
+  .memFormRow3,
+  .memTurnModal .memFormRow {
+    grid-template-columns: 1fr;
+  }
+  .memFormRow .memCheck {
+    margin-bottom: 0;
+  }
+  .memTab {
+    padding: 7px 10px;
+    font-size: 12.5px;
+  }
+  .memRevRow {
+    flex-direction: column;
+  }
+  .memRefChip {
+    max-width: 100%;
+  }
+}

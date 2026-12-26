@@ -248,6 +248,30 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
+.hwByline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -5px 0 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #84948d;
+  text-align: left;
+}
+.hwByline .ic {
+  color: #78938a;
+  flex: none;
+}
+.hwByline span {
+  overflow-wrap: anywhere;
+}
+.hwDetailMeta {
+  display: block;
+  margin-top: 7px;
+  color: #6f817e;
+  font-size: 12px;
+  line-height: 1.6;
+}
 .hwActions {
   gap: 5px;
   border-top: 1px solid #edf1f0;

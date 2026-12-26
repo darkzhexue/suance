@@ -2,7 +2,7 @@ import { identify, searchProducts } from '../public/product-model.js'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { rm, mkdir, writeFile, rename } from 'node:fs/promises'
-import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 import { EventEmitter } from 'node:events'
 import { check, str, validateDeal, stages, day } from './logic.mjs'
@@ -13,6 +13,7 @@ import { renderFile, storyboard } from './publish.mjs'
 import { SHARED_READONLY, isSharedId } from './shared.mjs'
 import { createSearchGuard, SEARCH_TOOLS } from './search-guard.mjs'
 import { addUsageToBilling, billingFromTokens } from './billing.mjs'
+import { createMemory } from './memory.mjs'
 
 const busy = new Map(),
   notifications = new EventEmitter()
@@ -36,12 +37,12 @@ const message = (text) => ({
   content: [{ type: 'text', text }],
 })
 const truncated = (x, n) => String(x || '').slice(0, n)
-export function studio({ data, all, one, save, db, catalog, modelProfile, shared, isSkillDisabled }) {
+export function studio({ data, all, one, save, db, catalog, modelProfile, shared, isSkillDisabled, memory }) {
   const skillRoot = join(data, 'skills')
   const rt = nativePlugin(busy, modelProfile)
   const path = join(data, 'sessions')
   const pluginDir = join(data, 'plugins')
-  const memoryFile = join(data, 'memory.md')
+  const mem = memory || createMemory({ dataDir: data })
   const runtime = { path, plugin: rt.plugin, skillDirs: [skillRoot], pluginDir }
   const reasoningCache = new Map()
   function sessionReasonings(id) {
@@ -115,22 +116,29 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     }
     return t
   }
-  const memoryLines = () => {
-    try {
-      return existsSync(memoryFile)
-        ? readFileSync(memoryFile, 'utf8').split('\n').filter((l) => l.startsWith('- '))
-        : []
-    } catch {
-      return []
+  const refKey = (r) => [r?.kind, r?.id, r?.action].join(':')
+  const cleanRef = (r) => {
+    if (!r || !r.id) return null
+    const out = {
+      kind: String(r.kind || 'runtime'),
+      id: String(r.id),
+      title: String(r.title || '').slice(0, 200),
+      action: String(r.action || 'recalled'),
     }
+    if (r.importance) out.importance = String(r.importance)
+    if (r.spaceId) out.spaceId = String(r.spaceId)
+    return out
   }
-  const readMemoryText = () => memoryLines().join('\n')
-  const writeMemoryLines = (lines) => {
-    let text = lines.slice(-200).join('\n')
-    if (text.length > 16000) text = text.slice(-16000).replace(/^- [^\n]*\n/, '')
-    const tmp = memoryFile + '.' + randomUUID()
-    writeFileSync(tmp, text ? text + '\n' : '', { flag: 'wx', mode: 0o600 })
-    renameSync(tmp, memoryFile)
+  const dedupeRefs = (list) => {
+    const out = []
+    const seen = new Set()
+    for (const item of Array.isArray(list) ? list : []) {
+      const clean = cleanRef(item)
+      if (!clean || seen.has(refKey(clean))) continue
+      seen.add(refKey(clean))
+      out.push(clean)
+    }
+    return out
   }
   const prune = () => {
     const cutoff = new Date(Date.now() - 86400000).toISOString()
@@ -283,6 +291,14 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       web,
       format,
     }
+    const memCtx = (() => {
+      try {
+        return mem.buildContext({ query: q })
+      } catch (e) {
+        if (process.env.STUDIO_TEST) console.error(e.message)
+        return { prompt: '', refs: [] }
+      }
+    })()
     const bot = {
       id: randomUUID(),
       role: 'assistant',
@@ -291,6 +307,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       steps: [],
       reasonings: [],
       refs: [],
+      memoryRefs: dedupeRefs(memCtx.refs),
       docs: [],
       created: at(),
       status: '正在准备',
@@ -345,6 +362,14 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       const { text: _text, reasonings: _reasonings, ...meta } = bot
       emit('meta', meta)
     }
+    const recordMemoryRef = (ref) => {
+      const clean = cleanRef(ref)
+      if (!clean) return
+      const list = (bot.memoryRefs ??= [])
+      if (list.some((x) => refKey(x) === refKey(clean))) return
+      list.push(clean)
+      show()
+    }
     const j = {
       t,
       space: s,
@@ -361,6 +386,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       ctx: h.ctx,
       products: catalog(s),
       question: q,
+      memoryPrompt: memCtx.prompt || '',
       abort: new AbortController(),
       isSkillDisabled: typeof isSkillDisabled === 'function' ? isSkillDisabled : () => false,
       async research(kind, input, run) {
@@ -426,30 +452,86 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
         return draft.body
       },
       saveMemory(note) {
-        const clean = str(note, 1200, true).replace(/\s*\n\s*/g, ' ').trim()
-        const lines = memoryLines()
-        if (!lines.some((l) => l.replace(/^- \[[^\]]+\]\s*/, '') === clean))
-          lines.push('- [' + day().slice(0, 10) + '] ' + clean)
-        writeMemoryLines(lines)
-        return { ok: true, entries: Math.min(lines.length, 200) }
+        const clean = str(note, 3000, true).replace(/\s*\n\s*/g, ' ').trim()
+        if (!mem.hasRuntimeText(clean))
+          mem.addRuntime({ text: clean, source: 'memory_tool', importance: 'medium', enabled: true })
+        return { ok: true, entries: mem.runtimeCount() }
       },
       readMemory() {
-        return { text: readMemoryText(), entries: memoryLines().length }
+        return { text: mem.runtimeText(), entries: mem.runtimeCount() }
       },
       forgetMemory(match) {
-        const key = str(match, 400, true).trim().toLowerCase()
-        const lines = memoryLines()
-        const kept = lines.filter((l) => !l.toLowerCase().includes(key))
-        writeMemoryLines(kept)
-        return { removed: lines.length - kept.length, entries: kept.length }
+        return mem.forgetRuntime(match)
       },
-      saveSource(x) {
+      memorySearch(x) {
+        return mem.search({ query: x?.query, scope: x?.scope || 'all' })
+      },
+      memoryRead(x) {
+        const out = mem.read(x?.kind, x?.id)
+        recordMemoryRef({
+          kind: out.kind,
+          id: out.id,
+          title:
+            out.kind === 'runtime' ? String(out.text || '').replace(/\s+/g, ' ').trim().slice(0, 60) : out.title,
+          action: 'read',
+          importance: out.importance,
+          ...(out.kind === 'space_entry' && out.space_id ? { spaceId: out.space_id } : {}),
+        })
+        return out
+      },
+      memorySave(x) {
+        const saved = mem.saveTarget({
+          target: x?.target,
+          text: x?.text,
+          title: x?.title,
+          importance: x?.importance === undefined || x?.importance === null ? 'medium' : x.importance,
+          enabled: true,
+          spaceId: x?.spaceId,
+          tags: x?.tags,
+          source: 'memory_tool',
+        })
+        recordMemoryRef({
+          kind: saved.kind,
+          id: saved.id,
+          title: saved.title,
+          action: 'written',
+          importance: saved.importance,
+          ...(saved.spaceId ? { spaceId: saved.spaceId } : {}),
+        })
+        return { ok: true, ...saved }
+      },
+      async saveSource(x) {
         const url = webUrl(x?.url).href
         const title = str(x?.title, 180, true)
         const excerpt = str(x?.excerpt, 10000, true)
         const edition = str(x?.edition || '', 100)
         const product = str(x?.product || '', 80)
         check(product === '' || this.products.some((p) => p.id === product), '关联产品不存在')
+        if (shared?.collaborative && typeof shared.writeSource === 'function') {
+          const actor = process.env.TENANT_USER || 'local'
+          const date = day()
+          let saved
+          try {
+            saved = await shared.writeSource(actor, { title, url, excerpt, edition, product, date })
+          } catch (e) {
+            if (e && e.status === 409) check(false, '资料已被其他租户修改，请刷新后重试')
+            if (e && e.status === 400) check(false, String(e.message || '资料内容无效').slice(0, 200))
+            check(false, '共享资料库暂时不可用，请稍后重试')
+          }
+          await shared.refresh().catch(() => {})
+          const version = Number(saved?.version) || 1
+          return {
+            ok: true,
+            id: saved?.id || '',
+            title: saved?.title ?? title,
+            url: saved?.url ?? url,
+            edition: saved?.edition ?? edition,
+            date: saved?.date ?? date,
+            product: saved?.product ?? product,
+            updated: version > 1,
+            message: version > 1 ? '已更新共享资料库中的同一来源' : '已保存到共享资料库',
+          }
+        }
         const existing = all(s, 'sources').find(
           (v) => v && !isSharedId(v.id) && v.url === url,
         )
@@ -877,11 +959,27 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       res.type('application/octet-stream').send(file)
     })
   }
+  function attachMemoryWrite(space, threadId, messageId, ref) {
+    const clean = cleanRef(ref)
+    if (!clean || typeof threadId !== 'string' || typeof messageId !== 'string') return false
+    const live = busy.get(threadId)
+    const t = live && live.space === space ? live.t : one(space, 'conversations', threadId)
+    if (!t || !Array.isArray(t.messages)) return false
+    const message = t.messages.find((x) => x && x.id === messageId)
+    if (!message) return false
+    const list = (message.memoryRefs ??= [])
+    if (list.some((x) => refKey(x) === refKey(clean))) return false
+    list.push(clean)
+    const saved = save(space, 'conversations', t, t.id)
+    notifications.emit(t.id, { type: 'state', v: saved })
+    return true
+  }
   return {
     runtime,
     mount,
     docSave,
     tools: rt.names,
+    attachMemoryWrite,
     isBusy: () => busy.size > 0,
     stop() {
       for (const j of busy.values()) j.cancel()

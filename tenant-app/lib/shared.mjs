@@ -1,5 +1,7 @@
-// Read-only feed from optional shared library/docs services.
+// Optional feed from shared library/docs/products services.
 // Missing URLs disable the feed; failures leave the app running with empty lists.
+// When productsUrl + libraryUrl are both configured the feed becomes collaborative:
+// sources and products are editable shared data (writes go back to library-service).
 export const SHARED_READONLY = '共享内容只读，请复制为自己的草稿'
 export const isSharedId = (id) => String(id ?? '').startsWith('shared:')
 
@@ -60,6 +62,19 @@ const docOf = (raw, index) => {
   }
 }
 
+const productOf = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  return {
+    ...raw,
+    id: text(raw.id),
+    name: text(raw.name),
+    version: raw.version ?? 1,
+    hidden: raw.hidden === true,
+    updated_by: text(raw.updated_by),
+    updated_at: text(raw.updated_at),
+  }
+}
+
 const endpoints = (base, kind) => {
   let path
   try {
@@ -71,9 +86,23 @@ const endpoints = (base, kind) => {
   return [base, base + '/' + kind, base + '/api/' + kind]
 }
 
+/** Resolve the library items endpoint; base URLs without /v1/items get it appended. */
+const itemsEndpointOf = (base) => {
+  const clean = String(base || '').replace(/\/+$/, '')
+  if (!clean) return ''
+  try {
+    const pathname = new URL(clean).pathname.replace(/\/+$/, '')
+    if (pathname.endsWith('/v1/items') || pathname.endsWith('/items')) return clean
+  } catch {
+    return clean + '/v1/items'
+  }
+  return clean + '/v1/items'
+}
+
 export function createSharedFeed({
   libraryUrl = '',
   docsUrl = '',
+  productsUrl = '',
   serviceToken = '',
   ttl = TTL,
   timeout = TIMEOUT,
@@ -81,10 +110,14 @@ export function createSharedFeed({
 } = {}) {
   const library = String(libraryUrl || '').trim().replace(/\/+$/, '')
   const docsService = String(docsUrl || '').trim().replace(/\/+$/, '')
+  const productsService = String(productsUrl || '').trim().replace(/\/+$/, '')
   const token = String(serviceToken || '')
-  const enabled = Boolean(library || docsService)
+  const collaborative = Boolean(productsService && library)
+  const itemsEndpoint = library ? itemsEndpointOf(library) : ''
+  const enabled = Boolean(library || docsService || productsService)
   let sources = [],
     docs = [],
+    products = [],
     loadedAt = 0,
     inflight = null,
     warned = false
@@ -96,16 +129,40 @@ export function createSharedFeed({
     } catch {}
   }
 
+  const authHeaders = () => ({
+    Accept: 'application/json',
+    ...(token ? { 'X-Suance-Service': token } : {}),
+  })
+
+  async function fetchJsonList(url, kind) {
+    let res
+    try {
+      res = await fetch(url, {
+        headers: authHeaders(),
+        signal: AbortSignal.timeout(timeout),
+      })
+    } catch (error) {
+      throw error
+    }
+    if (!res.ok) throw Error('HTTP ' + res.status)
+    let payload
+    try {
+      payload = await res.json()
+    } catch (error) {
+      throw error
+    }
+    const list = listOf(payload, kind)
+    if (list) return list
+    throw Error('unexpected response')
+  }
+
   async function fetchList(base, kind) {
     let lastError
     for (const url of endpoints(base, kind)) {
       let res
       try {
         res = await fetch(url, {
-          headers: {
-            Accept: 'application/json',
-            ...(token ? { 'X-Suance-Service': token } : {}),
-          },
+          headers: authHeaders(),
           signal: AbortSignal.timeout(timeout),
         })
       } catch (error) {
@@ -135,9 +192,25 @@ export function createSharedFeed({
       errors = []
     if (library)
       tasks.push(
-        fetchList(library, 'sources')
+        (collaborative ? fetchJsonList(itemsEndpoint, 'sources') : fetchList(library, 'sources'))
           .then((list) => {
-            sources = list.filter((x) => x && typeof x === 'object').map(sourceOf)
+            sources = list
+              .filter((x) => x && typeof x === 'object')
+              .map((raw, i) => {
+                const item = sourceOf(raw, i)
+                if (!collaborative) return item
+                // In collaborative mode shared rows are editable; keep version metadata.
+                return {
+                  ...item,
+                  readOnly: false,
+                  version: raw.version ?? 1,
+                  updated_by: text(raw.updated_by),
+                  created_by: text(raw.created_by),
+                  updated_at: text(raw.updated_at),
+                  product: text(raw.product),
+                  hidden: raw.hidden === true,
+                }
+              })
           })
           .catch((error) => {
             sources = []
@@ -155,12 +228,27 @@ export function createSharedFeed({
             errors.push('docs: ' + (error?.message || error))
           }),
       )
+    if (productsService)
+      tasks.push(
+        fetchList(productsService, 'products')
+          .then((list) => {
+            products = list
+              .filter((x) => x && typeof x === 'object')
+              .map(productOf)
+              .filter(Boolean)
+          })
+          .catch((error) => {
+            products = []
+            errors.push('products: ' + (error?.message || error))
+          }),
+      )
     await Promise.all(tasks)
     if (errors.length) warn(errors)
     else warned = false
   }
 
-  const current = () => ({ sources, docs })
+  const current = () =>
+    productsService ? { sources, docs, products } : { sources, docs }
 
   function refresh() {
     if (!enabled) return Promise.resolve(current())
@@ -182,5 +270,88 @@ export function createSharedFeed({
     return current()
   }
 
-  return { enabled, refresh, ensureFresh, current }
+  async function send(method, url, actor, body) {
+    const headers = {
+      ...authHeaders(),
+      'X-Suance-User': String(actor || 'local')
+        .replace(/[\u0000-\u001f\u007f]/g, '')
+        .trim()
+        .slice(0, 100) || 'local',
+    }
+    let payload
+    if (body !== undefined) {
+      payload = JSON.stringify(body)
+      headers['Content-Type'] = 'application/json'
+    }
+    let res
+    try {
+      res = await fetch(url, {
+        method,
+        headers,
+        body: payload,
+        signal: AbortSignal.timeout(timeout),
+      })
+    } catch (error) {
+      const err = new Error('共享资料库连接失败：' + (error?.message || error))
+      err.status = 0
+      throw err
+    }
+    let data = null
+    try {
+      data = await res.json()
+    } catch {}
+    if (!res.ok) {
+      const message =
+        data && typeof data === 'object' && typeof data.error === 'string'
+          ? data.error
+          : 'HTTP ' + res.status
+      const err = new Error(message)
+      err.status = res.status
+      if (data && typeof data === 'object') err.data = data
+      throw err
+    }
+    return data
+  }
+
+  async function writeSource(actor, payload) {
+    if (!itemsEndpoint) throw new Error('共享资料库未配置')
+    return send('POST', itemsEndpoint, actor, payload)
+  }
+
+  async function deleteSource(actor, id, baseVersion) {
+    if (!itemsEndpoint) throw new Error('共享资料库未配置')
+    const body = baseVersion === undefined ? undefined : { baseVersion }
+    return send('DELETE', itemsEndpoint + '/' + encodeURIComponent(id), actor, body)
+  }
+
+  async function writeProduct(actor, product, baseVersion) {
+    if (!productsService) throw new Error('公共产品库未配置')
+    const body = { ...product }
+    if (baseVersion !== undefined) body.baseVersion = baseVersion
+    return send('POST', productsService, actor, body)
+  }
+
+  async function deleteProduct(actor, id, baseVersion) {
+    if (!productsService) throw new Error('公共产品库未配置')
+    const body = baseVersion === undefined ? undefined : { baseVersion }
+    return send('DELETE', productsService + '/' + encodeURIComponent(id), actor, body)
+  }
+
+  async function restoreProduct(actor, id) {
+    if (!productsService) throw new Error('公共产品库未配置')
+    return send('POST', productsService + '/' + encodeURIComponent(id) + '/restore', actor)
+  }
+
+  return {
+    enabled,
+    collaborative,
+    refresh,
+    ensureFresh,
+    current,
+    writeSource,
+    deleteSource,
+    writeProduct,
+    deleteProduct,
+    restoreProduct,
+  }
 }

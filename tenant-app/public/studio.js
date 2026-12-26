@@ -106,6 +106,9 @@ const thinkingLevels = {
   high: ['高', '复杂配置、竞品和技术问题', 'brain-circuit'],
   max: ['极致', '长文档、深度研究和多步推演', 'sparkles'],
 }
+const memoryActionLabels = { injected: '注入', recalled: '召回', read: '读取', written: '写入' }
+const memoryKindLabels = { runtime: '运行时', document: '档案', space_entry: '空间条目', space: '空间' }
+const memoryActionOrder = ['injected', 'recalled', 'read', 'written']
 function reasoningText(raw) {
   let text = String(raw ?? '')
   if (text[0] === '<') {
@@ -165,6 +168,7 @@ export function createStudio({
   btn,
   download,
   handle,
+  memoryUI,
   get,
   refresh,
   navigate,
@@ -275,6 +279,12 @@ export function createStudio({
     ])
     if (!visible) return
     if (panel === 'market') await refreshMarket()
+    if (panel === 'memory') {
+      try {
+        await memoryUI?.load(true)
+      } catch {}
+      memoryUI?.prepare({ tab: o.memoryTab, focus: o.memoryFocus })
+    }
     if (!visible) return
     rows = items
     thread = t
@@ -325,6 +335,7 @@ export function createStudio({
     <div class="railLabel">DSH</div>
     ${cmd('panel', '插件管理', 'plug', 'plugins', 'railItem' + (panel === 'plugins' ? ' on' : ''))}
     ${cmd('dshMarketNotice', '插件市场', 'store', '', 'railItem')}
+    ${cmd('panel', '记忆系统', 'brain', 'memory', 'railItem' + (panel === 'memory' ? ' on' : ''))}
     ${cmd('more', '更多', 'ellipsis', '', 'railItem')}
     <div class="railLabel">工作空间</div>
     ${get().role === 'admin' && get().portalUrl ? cmd('portal', '管理门户', 'shield-check', '', 'railItem') : ''}
@@ -339,15 +350,23 @@ export function createStudio({
       `<div class="dshUnavailable"><div class="dshUnavailableIcon">${icon('store', 30)}</div><h3>DSH Market 现阶段暂不可用</h3><p>目前算策还不能直接安装原生 DSH 社区插件包，插件市场目录暂不开放。后续接入真实插件安装能力后会开放。</p><p class="hint">现在仍可使用“插件管理 → 安装自定义插件”，或在对话里让算策生成单文件插件。</p><div class="pModalActs"><button class="pBtn primary" data-do="dismiss">${icon('check', 15)}知道了</button></div></div>`,
     )
   }
-  async function openPanel(name) {
+  async function openPanel(name, opts = {}) {
     if (blocked()) return
     if (name === 'market') return showMarketUnavailable()
     if (thread?.id) lastChat = thread.id
-    if (!visible) return open({ panel: name })
+    if (!visible) return open({ panel: name, ...opts })
     panel = name || ''
     close()
     await refresh()
     if (panel === 'market') await refreshMarket()
+    if (name === 'memory') {
+      try {
+        await memoryUI?.load(true)
+      } catch (e) {
+        say(e?.message || '加载记忆失败')
+      }
+      memoryUI?.prepare(opts)
+    }
     if (!visible) return
     draw()
   }
@@ -509,17 +528,23 @@ export function createStudio({
   }
   function drawPanel() {
     document.body.classList.remove('canvasOpen', 'focusWriting', 'menuopen')
-    const title = panel === 'plugins' ? '插件管理' : '插件市场'
+    const isMemory = panel === 'memory'
+    const title = panel === 'plugins' ? '插件管理' : isMemory ? '记忆系统' : '插件市场'
     document.title = title + ' · 算策'
     history.replaceState(null, '', '#' + panel)
     const scrollTop = $('.railBody')?.scrollTop || 0
+    const topMeta = isMemory
+      ? `<span class="pTopCount">${icon('brain', 15)}${esc(memoryUI?.topBadge?.() || '记忆系统')}</span>`
+      : `<span class="pTopCount">${icon('plug', 15)}${displayPlugins().length} 个插件</span>`
+    const content = panel === 'plugins' ? pluginsPanel() : isMemory ? memoryUI?.panelHTML?.() || '' : marketPanel()
     root.innerHTML = `<div class="shade" data-do="collapse"></div>${side()}<div class="desk"><div class="chatPane panelPane"><div class="cTop">
       ${ic('collapse', 'panel-left', '打开侧栏')}
       <button class="model pBack" data-do="panelBack">${icon('arrow-left', 16)}返回对话</button>
       <div class="chatTitle">${title}</div>
-      <div class="topRight">${get().preview ? btn(get().space === 'demo' ? '示例空间' : '个人空间', 'switch', 'layers', 'space') : ''}<span class="pTopCount">${icon('plug', 15)}${displayPlugins().length} 个插件</span></div>
-    </div><div class="surface" id="surface"><div class="pPage">${panel === 'plugins' ? pluginsPanel() : marketPanel()}</div></div></div></div>`
+      <div class="topRight">${get().preview ? btn(get().space === 'demo' ? '示例空间' : '个人空间', 'switch', 'layers', 'space') : ''}${topMeta}</div>
+    </div><div class="surface" id="surface"><div class="pPage${isMemory ? ' memPage' : ''}">${content}</div></div></div></div>`
     $('.railBody').scrollTop = scrollTop
+    if (isMemory) memoryUI?.applyFocus?.($('#surface'))
   }
   function pluginInstallDialog() {
     const template = `import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -557,7 +582,7 @@ export default {
     return `<div class="fileMock ${ext}"><div class="sheetHeader">${esc(title)}</div>${ext === 'pptx' ? '<div class="wedge"><i></i><i></i><i></i></div><hr><hr>' : ext === 'docx' ? '<hr><hr><hr><div class="mockChart"><b></b><b></b><b></b><b></b><b></b></div>' : '<div class="mockGrid"></div>'}</div><b class="officeMark">${mark}</b><small>${ext.toUpperCase()}</small>`
   }
   function composer() {
-    return `<div id="compose">${mode === 'ultra' ? `<div class="ultraBanner"><span class="ultraBadge">${icon('infinity', 14)}ULTRA</span><div><strong>Ultra 长程模式</strong><small>不限模型步数、工具调用与联网检索次数 · 60% 自动压缩上下文 · 适合多阶段研究与交付</small></div></div>` : ''}<div id="chips"></div><textarea id="prompt" rows="2" placeholder="输入需求，@ 引用产品，/ 选择技能" aria-label="发送消息"></textarea>
+    return `<div id="compose">${mode === 'ultra' ? `<div class="ultraBanner"><span class="ultraBadge">${icon('infinity', 14)}ULTRA</span><div><strong>Ultra 长程模式</strong><small>不限模型步数、工具调用与联网检索次数 · 60% 自动压缩上下文 · 适合多阶段研究与交付</small></div></div>` : ''}<div id="chips"></div><textarea id="prompt" rows="1" placeholder="输入需求，@ 引用产品，/ 选择技能" aria-label="发送消息"></textarea>
    <div class="composeRow">${ic('add', 'plus', '上传文件或关联资料')}${cmd('mode', modes[mode][0], modes[mode][2], '', 'modePick' + (mode === 'ultra' ? ' ultraMode' : ''))}${cmd('thinking', thinkingLevels[thinking][0], thinkingLevels[thinking][2], '', 'modePick thinkingPick')}${cmd('web', '联网', 'globe', '', 'webPick' + (web ? ' has' : ''))}${ic('skills', 'blocks', '选择技能')}<span class="spacer"></span>${ic('expand', 'maximize-2', '展开输入框')}<div id="sendButtons"></div></div>
    <div id="slash" hidden></div><input id="files" type="file" hidden multiple accept=".pdf,.docx,.xlsx,.pptx,.md,.txt,.csv,.tsv,.json"></div>`
   }
@@ -681,13 +706,42 @@ export default {
       })
       .join('')
   }
+  function memoryRefsHTML(refs) {
+    if (!Array.isArray(refs) || !refs.length) return ''
+    const groups = new Map()
+    for (const r of refs) {
+      if (!r || typeof r !== 'object') continue
+      const action = String(r.action || 'recalled')
+      if (!groups.has(action)) groups.set(action, [])
+      groups.get(action).push(r)
+    }
+    const rank = (a) => {
+      const i = memoryActionOrder.indexOf(a)
+      return i < 0 ? 99 : i
+    }
+    const chips = [...groups.entries()]
+      .sort((a, b) => rank(a[0]) - rank(b[0]))
+      .flatMap(([action, list]) =>
+        list.map((r) => {
+          const ref = { kind: r.kind || 'runtime', id: r.id || '', title: r.title || '', spaceId: r.spaceId || '' }
+          const label = memoryActionLabels[action] || action || '召回'
+          const kindLabel = memoryKindLabels[r.kind] || '记忆'
+          const title = r.title || kindLabel
+          const cls = /^[a-z_-]+$/i.test(action) ? action : 'recalled'
+          return `<button type="button" class="memRefChip act-${esc(cls)}" data-do="openMemoryRef" data-val="${esc(JSON.stringify(ref))}" title="${esc(label + ' · ' + kindLabel + '：' + title)}"><em>${esc(label)}</em><span>${esc(title)}</span></button>`
+        }),
+      )
+      .join('')
+    if (!chips) return ''
+    return `<div class="memRefs" aria-label="本回合记忆"><span class="memRefsHead">${icon('brain', 14)}本回合记忆</span><div class="memRefsChips">${chips}</div></div>`
+  }
   function answer(m, i) {
     const active = thread.running && i === thread.messages.length - 1
     const input = m.tokens?.input || 0,
       output = m.tokens?.output || 0,
       cached = m.tokens?.cached || 0,
       reasoningTokens = m.tokens?.reasoning || 0
-    const acts = `<div class="msgActs">${ic('copy', 'copy', '复制回答', m.id)}${ic('retry', 'refresh-cw', '重新生成分支', m.id)}${ic('turnDoc', 'file-pen-line', '将回答放入画布', m.id)}${ic('more', 'arrow-right', '继续回答', m.id)}${input || output ? `<small title="统计各次模型请求，输入包含历史上下文；缓存命中仍计入输入，并非全部按未缓存价格计费">${m.calls || 0} 次请求 · 输入 ${input.toLocaleString()} · 缓存 ${cached.toLocaleString()} · 输出 ${output.toLocaleString()}${reasoningTokens ? '（其中推理 ' + reasoningTokens.toLocaleString() + '）' : ''}</small>` : ''}</div>`
+    const acts = `<div class="msgActs">${ic('saveMemory', 'brain', '存入记忆', m.id)}${ic('copy', 'copy', '复制回答', m.id)}${ic('retry', 'refresh-cw', '重新生成分支', m.id)}${ic('turnDoc', 'file-pen-line', '将回答放入画布', m.id)}${ic('more', 'arrow-right', '继续回答', m.id)}${input || output ? `<small title="统计各次模型请求，输入包含历史上下文；缓存命中仍计入输入，并非全部按未缓存价格计费">${m.calls || 0} 次请求 · 输入 ${input.toLocaleString()} · 缓存 ${cached.toLocaleString()} · 输出 ${output.toLocaleString()}${reasoningTokens ? '（其中推理 ' + reasoningTokens.toLocaleString() + '）' : ''}</small>` : ''}</div>`
     const thoughts = (m.reasonings || [])
       .map((r) => {
         const text = reasoningText(r.text)
@@ -736,6 +790,7 @@ export default {
       (p
         ? `<div class="suggest"><b>${p.applied ? '已记录' : '建议跟进'}</b><p>${esc(p.due + '　' + p.owner + '　' + (get().stages[p.stage]?.name || ''))}</p>${esc(p.next)}<p>${esc(p.log)}</p>${!p.applied && !thread.running ? cmd('apply', '确认更新商机', 'check', m.id, 'primary') : ''}</div>`
         : '') +
+      memoryRefsHTML(m.memoryRefs) +
       (m.error ? `<p class="errorMsg">${esc(m.error)}</p>` : '') +
       (!active && m.tokens?.lastInput >= 40000 ? '<small class="runState">最近一次请求的上下文已很长。换话题时建议新建对话，减少重复携带的资料。</small>' : '') +
       (active
@@ -1193,7 +1248,33 @@ export default {
     }
   }
 
+  const memoryHost = {
+    pop,
+    close,
+    redraw: () => draw({ keepMenu: true }),
+    skillsChanged() {
+      if (skill && !availableSkills().some((s) => s.name === skill)) skill = ''
+      updateComposer()
+    },
+    async afterSaveTurn() {
+      try {
+        await refresh()
+      } catch {}
+      if (!thread?.id) return
+      if (thread.running) {
+        if (!panel) draw({ keepMenu: true })
+        return
+      }
+      try {
+        const t = await route('thread/' + thread.id)
+        if (t?.id === thread.id) thread = t
+      } catch {}
+      if (!panel) draw({ keepMenu: true })
+      else if (panel === 'memory') drawPanel()
+    },
+  }
   async function event(k, id, el) {
+    if (memoryUI?.isAction?.(k)) return memoryUI.handleEvent(k, id, el, memoryHost)
     const m = thread?.messages.find((x) => x.id === id)
     const r = rows.find((x) => x.id === id)
     const command = (action, value, tid = id) => route('command', { action, id: tid, value })
@@ -1253,6 +1334,7 @@ export default {
       }
       case 'nav':
         if (blocked()) return
+        if (id === 'memory') return openPanel('memory')
         close()
         await refresh()
         return id === 'tech' ? explain(get().products[0].id) : navigate(id)
@@ -1269,7 +1351,38 @@ export default {
       case 'panelRefresh':
         await refresh()
         if (panel === 'market') await refreshMarket()
+        if (panel === 'memory') {
+          try {
+            await memoryUI?.load(true)
+          } catch (e) {
+            say(e?.message || '加载记忆失败')
+          }
+        }
         return draw({ keepMenu: true })
+      case 'openMemoryRef': {
+        let ref
+        try {
+          ref = JSON.parse(id)
+        } catch {
+          return say('记忆引用格式无效')
+        }
+        if (blocked()) return
+        close()
+        return openPanel('memory', { focus: ref })
+      }
+      case 'saveMemory': {
+        if (!thread || !m) return say('当前消息暂时无法存入记忆')
+        const node = Array.from(document.querySelectorAll('[data-mid]')).find((x) => x.dataset.mid === id)
+        let picked = ''
+        const sel = window.getSelection()
+        if (sel && !sel.isCollapsed) {
+          const text = sel.toString().trim()
+          if (text && (!node || (sel.anchorNode && node.contains(sel.anchorNode)))) picked = text
+        }
+        const lastAssistant = thread.messages.filter((x) => x.role === 'assistant' && x.text).at(-1)
+        const text = (picked || m.text || lastAssistant?.text || '').trim().slice(0, 2000)
+        return memoryUI?.openSaveTurn({ thread, message: m, text }, memoryHost)
+      }
       case 'marketRetry':
         await refreshMarket()
         return draw({ keepMenu: true })
@@ -1314,6 +1427,7 @@ export default {
           `<div class="moreMenu">
             ${cmd('panel', '插件管理', 'plug', 'plugins', 'moreItem')}
             ${cmd('dshMarketNotice', '插件市场', 'store', '', 'moreItem')}
+            ${cmd('panel', '记忆系统', 'brain', 'memory', 'moreItem')}
             ${cmd('pluginCreate', '创建你的插件', 'sparkles', '', 'moreItem')}
             ${cmd('nav', '技能管理', 'blocks', 'skills', 'moreItem')}
             ${cmd('nav', '系统设置', 'settings', 'settings', 'moreItem')}
@@ -1787,11 +1901,15 @@ export default {
     handle(() => event(b.dataset.do, b.dataset.val, b))
   })
   document.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('[data-do=quote]')) e.preventDefault()
+    if (e.target.closest('[data-do=quote], [data-do=saveMemory]')) e.preventDefault()
   })
   document.addEventListener('input', (e) => {
     if (!visible) return
     const el = e.target
+    if (memoryUI?.isInputTarget?.(el)) {
+      memoryUI.handleInput(el)
+      return
+    }
     if (el.id === 'prompt') {
       text = el.value
       autoGrow()
@@ -1834,6 +1952,10 @@ export default {
     }
   })
   document.addEventListener('change', (e) => {
+    if (visible && memoryUI?.isChangeTarget?.(e.target)) {
+      handle(() => memoryUI.handleChange(e.target, memoryHost))
+      return
+    }
     if (visible && e.target.id === 'files') {
       const list = [...e.target.files]
       e.target.value = ''

@@ -200,6 +200,17 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
         <p class="hint">所有租户发布到共享文档库的文档，其他租户只读可见。</p>
         <div id="sharedDocs"></div>
       </div>
+      <div class="card mt">
+        <h2>公共产品库</h2>
+        <p class="hint">所有租户共同编辑的共享产品目录。可查看版本、删除（隐藏）或恢复产品；产品字段编辑在租户工作区的产品页面完成。</p>
+        <div id="sharedProducts"></div>
+        <div id="sharedProductVersions"></div>
+      </div>
+      <div class="card mt">
+        <h2>共享资料库</h2>
+        <p class="hint">所有租户共同收录的公开资料（来源），包含已隐藏条目；删除会同时移除其版本历史。</p>
+        <div id="sharedSources"></div>
+      </div>
     </div>
   </section>
 </main>
@@ -466,6 +477,14 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     var sr = await api('/api/admin/shared-docs');
     if (sr.ok && sr.data.ok) renderSharedDocs(sr.data.docs || []);
     else $('sharedDocs').innerHTML = '<p class="hint">读取失败：' + esc((sr.data && sr.data.error) || '') + '</p>';
+    var pr = await api('/api/admin/shared-products');
+    if (pr.ok && pr.data.ok) {
+      $('sharedProductVersions').innerHTML = '';
+      renderSharedProducts(pr.data.products || []);
+    } else $('sharedProducts').innerHTML = '<p class="hint">读取失败：' + esc((pr.data && pr.data.error) || '') + '</p>';
+    var srcRes = await api('/api/admin/shared-sources');
+    if (srcRes.ok && srcRes.data.ok) renderSharedSources(srcRes.data.sources || []);
+    else $('sharedSources').innerHTML = '<p class="hint">读取失败：' + esc((srcRes.data && srcRes.data.error) || '') + '</p>';
   }
 
   function renderTenantDocs(users) {
@@ -505,6 +524,92 @@ code.code{background:#f1f4fa;border:1px solid var(--line);padding:2px 6px;border
     btn.disabled = false;
     if (!r.ok || !r.data.ok) { toast((r.data && r.data.error) || '删除失败', 'err'); return; }
     toast('已删除共享文档', 'ok');
+    await loadAdmin();
+  });
+
+  function renderSharedProducts(products) {
+    if (!products.length) { $('sharedProducts').innerHTML = '<p class="hint">公共产品库为空</p>'; return; }
+    var active = products.filter(function (p) { return !p.hidden; }).length;
+    $('sharedProducts').innerHTML = '<p class="hint">共 ' + products.length + ' 个产品（启用 ' + active + ' · 已隐藏 ' + (products.length - active) + '）</p><div class="table-wrap"><table><thead><tr><th>产品</th><th>分类</th><th>版本</th><th>最近更新</th><th>状态</th><th>操作</th></tr></thead><tbody>' + products.map(function (p) {
+      var state = p.hidden ? '<span class="badge disabled">已隐藏</span>' : '<span class="badge approved">启用</span>';
+      var actions = '<button class="btn small" type="button" data-product-versions="' + esc(p.id) + '">版本</button>';
+      if (p.hidden) actions += '<button class="btn small primary" type="button" data-product-restore="' + esc(p.id) + '">恢复</button>';
+      else actions += '<button class="btn small danger" type="button" data-product-delete="' + esc(p.id) + '">删除</button>';
+      return '<tr><td><strong>' + esc(p.name) + '</strong><br><small>' + esc(p.id) + '</small></td>' +
+        '<td>' + esc(p.kind || '') + '<br><small>' + esc([p.family, p.profile].filter(Boolean).join(' · ')) + '</small></td>' +
+        '<td>v' + esc(p.version || 1) + '</td>' +
+        '<td>' + esc(p.updated_by || '—') + '<br><small>' + esc(p.updated_at ? new Date(p.updated_at).toLocaleString() : '') + '</small></td>' +
+        '<td>' + state + '</td>' +
+        '<td class="actions">' + actions + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+  }
+
+  function renderSharedProductVersions(id, versions) {
+    var box = $('sharedProductVersions');
+    if (!versions.length) { box.innerHTML = '<p class="hint">暂无版本记录</p>'; return; }
+    box.innerHTML = '<p class="hint">产品 <code class="code">' + esc(id) + '</code> 的版本记录（共 ' + versions.length + ' 个）</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>版本</th><th>名称</th><th>操作者</th><th>时间</th><th>状态</th><th>快照</th></tr></thead><tbody>' + versions.map(function (v) {
+        return '<tr><td>v' + esc(v.version) + '</td><td>' + esc(v.name || '') + '</td><td>' + esc(v.actor || '') + '</td>' +
+          '<td><small>' + esc(v.created_at ? new Date(v.created_at).toLocaleString() : '') + '</small></td>' +
+          '<td>' + (v.hidden ? '<span class="badge disabled">隐藏</span>' : '<span class="badge approved">启用</span>') + '</td>' +
+          '<td><details><summary>查看</summary><pre style="white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;font-size:12px">' + esc(JSON.stringify(v.product || {})) + '</pre></details></td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  function renderSharedSources(sources) {
+    if (!sources.length) { $('sharedSources').innerHTML = '<p class="hint">共享资料库为空</p>'; return; }
+    var visible = sources.filter(function (s) { return !s.hidden; }).length;
+    $('sharedSources').innerHTML = '<p class="hint">共 ' + sources.length + ' 条资料（启用 ' + visible + ' · 已隐藏 ' + (sources.length - visible) + '）</p><div class="table-wrap"><table><thead><tr><th>资料</th><th>编号</th><th>版本</th><th>最近更新</th><th>状态</th><th>操作</th></tr></thead><tbody>' + sources.map(function (s) {
+      return '<tr><td><strong>' + esc(s.title) + '</strong>' + (s.product ? '<br><small>产品：' + esc(s.product) + '</small>' : '') + '<br><small>' + esc(s.url || '') + '</small></td>' +
+        '<td><small>' + esc(s.id) + '</small></td>' +
+        '<td>v' + esc(s.version || 1) + '</td>' +
+        '<td>' + esc(s.updated_by || '—') + '<br><small>' + esc(s.updated_at ? new Date(s.updated_at).toLocaleString() : '') + '</small></td>' +
+        '<td>' + (s.hidden ? '<span class="badge disabled">已隐藏</span>' : '<span class="badge approved">启用</span>') + '</td>' +
+        '<td class="actions"><button class="btn small danger" type="button" data-source-del="' + esc(s.id) + '">删除</button></td></tr>';
+    }).join('') + '</tbody></table></div>';
+  }
+
+  $('sharedProducts').addEventListener('click', async function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (!btn || btn.disabled) return;
+    var versionsId = btn.getAttribute('data-product-versions');
+    var restoreId = btn.getAttribute('data-product-restore');
+    var deleteId = btn.getAttribute('data-product-delete');
+    if (!versionsId && !restoreId && !deleteId) return;
+    btn.disabled = true;
+    if (versionsId) {
+      var vr = await api('/api/admin/shared-products/' + encodeURIComponent(versionsId) + '/versions');
+      btn.disabled = false;
+      if (!vr.ok || !vr.data.ok) { toast((vr.data && vr.data.error) || '读取版本失败', 'err'); return; }
+      renderSharedProductVersions(versionsId, vr.data.versions || []);
+      return;
+    }
+    if (restoreId) {
+      var rr = await api('/api/admin/shared-products/restore', { method: 'POST', body: { id: restoreId } });
+      btn.disabled = false;
+      if (!rr.ok || !rr.data.ok) { toast((rr.data && rr.data.error) || '恢复失败', 'err'); return; }
+      toast('已恢复共享产品', 'ok');
+      await loadAdmin();
+      return;
+    }
+    if (!window.confirm('确定删除共享产品「' + deleteId + '」吗？删除后产品将隐藏，可在本列表中恢复。')) { btn.disabled = false; return; }
+    var dr = await api('/api/admin/shared-products/delete', { method: 'POST', body: { id: deleteId } });
+    btn.disabled = false;
+    if (!dr.ok || !dr.data.ok) { toast((dr.data && dr.data.error) || '删除失败', 'err'); return; }
+    toast('已删除共享产品', 'ok');
+    await loadAdmin();
+  });
+
+  $('sharedSources').addEventListener('click', async function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-source-del]') : null;
+    if (!btn || btn.disabled) return;
+    var id = btn.getAttribute('data-source-del');
+    if (!window.confirm('确定从共享资料库永久删除「' + id + '」及其全部版本吗？')) return;
+    btn.disabled = true;
+    var r = await api('/api/admin/shared-sources/delete', { method: 'POST', body: { id: id } });
+    btn.disabled = false;
+    if (!r.ok || !r.data.ok) { toast((r.data && r.data.error) || '删除失败', 'err'); return; }
+    toast('已删除共享资料', 'ok');
     await loadAdmin();
   });
 
