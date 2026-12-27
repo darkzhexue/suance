@@ -490,11 +490,20 @@ const sharedFailure = (res, err, kind) => {
   const status = Number(err && err.status)
   const label = kind === 'sources' ? '资料' : '产品'
   if (status === 409) {
+    const snapshot =
+      err && err.data && typeof err.data === 'object'
+        ? err.data.item && typeof err.data.item === 'object'
+          ? { item: err.data.item }
+          : err.data.product && typeof err.data.product === 'object'
+            ? { product: err.data.product }
+            : {}
+        : {}
     return res.status(409).json({
       error:
         label === '资料'
           ? '版本冲突：该资料已被其他租户修改，请刷新后重试'
           : '版本冲突：该产品已被其他租户修改，请刷新后重试',
+      ...snapshot,
     })
   }
   if (status === 404) return res.status(404).json({ error: label + '不存在或已被删除' })
@@ -607,7 +616,7 @@ app.post('/api/remove/:kind', async (req, res) => {
   if (k === 'products' && shared.collaborative) {
     check(typeof id === 'string' && id.trim(), '产品 ID 无效')
     try {
-      await shared.deleteProduct(actor, id)
+      await shared.deleteProduct(actor, id, version)
       await shared.refresh().catch(() => {})
       return res.json({ ok: true })
     } catch (e) {
@@ -617,7 +626,7 @@ app.post('/api/remove/:kind', async (req, res) => {
   if (k === 'sources' && shared.collaborative) {
     check(typeof id === 'string' && id.trim(), '资料 ID 无效')
     try {
-      await shared.deleteSource(actor, sharedIdOf(id))
+      await shared.deleteSource(actor, sharedIdOf(id), version)
       await shared.refresh().catch(() => {})
       return res.json({ ok: true })
     } catch (e) {

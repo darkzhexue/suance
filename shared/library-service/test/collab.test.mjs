@@ -745,3 +745,143 @@ test('v1 database migrates in place, keeps rows, and gains collaborative columns
     await migrated.service.close()
   }
 })
+
+test('DELETE /v1/items/:id and /v1/products/:id honor optional baseVersion optimistic locking', async () => {
+  // Shared sources: v1 -> v2, stale v1 delete conflicts, malformed version conflicts, current version deletes.
+  await servicePost('/v1/items', validSource({ id: 'lock-src', url: 'https://example.com/lock-src' }), 'alice')
+  const srcV2 = await (
+    await servicePost(
+      '/v1/items',
+      validSource({ id: 'lock-src', url: 'https://example.com/lock-src', title: 'v2', baseVersion: 1 }),
+      'bob',
+    )
+  ).json()
+  assert.equal(srcV2.version, 2)
+
+  const staleItemDelete = await call('/v1/items/lock-src', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'carol',
+    body: { baseVersion: 1 },
+  })
+  assert.equal(staleItemDelete.status, 409)
+  const staleItemBody = await staleItemDelete.json()
+  assert.equal(staleItemBody.error, 'version conflict')
+  assert.equal(staleItemBody.item.id, 'lock-src')
+  assert.equal(staleItemBody.item.version, 2)
+  assert.equal(staleItemBody.item.hidden, false)
+  const stillVisible = await (await call('/v1/items/lock-src', { serviceToken: SERVICE })).json()
+  assert.equal(stillVisible.version, 2)
+  assert.equal(stillVisible.hidden, false)
+
+  const invalidItemDelete = await call('/v1/items/lock-src', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'carol',
+    body: { baseVersion: 'not-a-number' },
+  })
+  assert.equal(invalidItemDelete.status, 409)
+  assert.equal((await invalidItemDelete.json()).item.version, 2)
+
+  const currentItemDelete = await call('/v1/items/lock-src', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'carol',
+    body: { baseVersion: 2 },
+  })
+  assert.equal(currentItemDelete.status, 200)
+  assert.deepEqual(await currentItemDelete.json(), { ok: true, id: 'lock-src' })
+  const hiddenItem = await (await call('/v1/items/lock-src', { serviceToken: SERVICE })).json()
+  assert.equal(hiddenItem.hidden, true)
+  assert.equal(hiddenItem.version, 3)
+  assert.equal(hiddenItem.updated_by, 'carol')
+  const itemVersions = await (await call('/admin/items/lock-src/versions', { token: ADMIN })).json()
+  assert.deepEqual(
+    itemVersions.versions.slice(0, 2).map((v) => [v.version, v.actor]),
+    [[3, 'carol'], [2, 'bob']],
+  )
+
+  const missingItemDelete = await call('/v1/items/nope', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    body: { baseVersion: 1 },
+  })
+  assert.equal(missingItemDelete.status, 404)
+
+  // Compatibility: deleting without baseVersion still succeeds and soft-deletes.
+  await servicePost('/v1/items', validSource({ id: 'compat-src', url: 'https://example.com/compat-src' }), 'alice')
+  const compatDelete = await call('/v1/items/compat-src', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'bob',
+  })
+  assert.equal(compatDelete.status, 200)
+  assert.equal((await (await call('/v1/items/compat-src', { serviceToken: SERVICE })).json()).hidden, true)
+
+  // Shared products: v1 -> v2, stale v1 delete conflicts, malformed version conflicts, current version deletes.
+  await servicePost('/v1/products', validProduct({ id: 'lock-prod', name: 'V1' }), 'alice')
+  const prodV2 = await (
+    await servicePost(
+      '/v1/products',
+      validProduct({ id: 'lock-prod', name: 'V2', baseVersion: 1 }),
+      'bob',
+    )
+  ).json()
+  assert.equal(prodV2.version, 2)
+
+  const staleProductDelete = await call('/v1/products/lock-prod', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'carol',
+    body: { baseVersion: 1 },
+  })
+  assert.equal(staleProductDelete.status, 409)
+  const staleProductBody = await staleProductDelete.json()
+  assert.equal(staleProductBody.error, 'version conflict')
+  assert.equal(staleProductBody.item.id, 'lock-prod')
+  assert.equal(staleProductBody.item.version, 2)
+  assert.equal(staleProductBody.item.hidden, false)
+  const stillVisibleProduct = await (
+    await call('/v1/products/lock-prod', { serviceToken: SERVICE })
+  ).json()
+  assert.equal(stillVisibleProduct.version, 2)
+  assert.equal(stillVisibleProduct.hidden, false)
+
+  const invalidProductDelete = await call('/v1/products/lock-prod', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'carol',
+    body: { baseVersion: 'oops' },
+  })
+  assert.equal(invalidProductDelete.status, 409)
+  assert.equal((await invalidProductDelete.json()).item.version, 2)
+
+  const currentProductDelete = await call('/v1/products/lock-prod', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    actor: 'carol',
+    body: { baseVersion: 2 },
+  })
+  assert.equal(currentProductDelete.status, 200)
+  assert.deepEqual(await currentProductDelete.json(), { ok: true, id: 'lock-prod' })
+  const hiddenProduct = await (
+    await call('/v1/products/lock-prod', { serviceToken: SERVICE })
+  ).json()
+  assert.equal(hiddenProduct.hidden, true)
+  assert.equal(hiddenProduct.version, 3)
+  assert.equal(hiddenProduct.updated_by, 'carol')
+  const productVersions = await (
+    await call('/v1/products/lock-prod/versions', { serviceToken: SERVICE })
+  ).json()
+  assert.deepEqual(
+    productVersions.versions.slice(0, 2).map((v) => [v.version, v.actor, v.hidden]),
+    [[3, 'carol', true], [2, 'bob', false]],
+  )
+
+  const missingProductDelete = await call('/v1/products/nope', {
+    method: 'DELETE',
+    serviceToken: SERVICE,
+    body: { baseVersion: 1 },
+  })
+  assert.equal(missingProductDelete.status, 404)
+})

@@ -366,7 +366,7 @@ export function createMemory({ dataDir }) {
     return { ok: true }
   }
   const runtimeCount = () => Number(db.prepare('SELECT COUNT(*) AS n FROM runtime_entries').get()?.n) || 0
-  const runtimeText = () => projectionLines().join('\n')
+  const runtimeText = () => (getSettings().runtime_enabled ? projectionLines().join('\n') : '')
   function hasRuntimeText(text) {
     const clean = oneLine(text).toLowerCase()
     if (!clean) return false

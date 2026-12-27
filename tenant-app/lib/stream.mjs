@@ -231,11 +231,19 @@ export class SalesAdapter extends LlmAdapter {
         yield { type: 'block-end', index: idx++, block: c }
       }
       if (usage) {
+        const promptTokens = Math.max(0, Number(usage.prompt_tokens) || 0)
+        const cacheReadTokens = Math.min(
+          promptTokens,
+          Math.max(0, Number(usage.prompt_cache_hit_tokens) || 0),
+        )
+        const outputTokens = Math.max(0, Number(usage.completion_tokens) || 0)
+        // DSH TokenUsage 口径互斥：inputTokens 只算未命中缓存，cached 单独计入。
         const u = {
-          inputTokens: usage.prompt_tokens || 0,
-          outputTokens: usage.completion_tokens || 0,
-          cacheReadTokens: usage.prompt_cache_hit_tokens || 0,
+          inputTokens: Math.max(0, promptTokens - cacheReadTokens),
+          outputTokens,
+          cacheReadTokens,
           reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
+          totalTokens: promptTokens + outputTokens,
         }
         j.usage(u, { compaction, at: requestedAt })
         yield { type: 'usage', usage: u }

@@ -48,6 +48,97 @@ const markdownField = (value, max = 200000) => {
   check(value.length <= max, '资料正文最多 ' + max + ' 字')
   return value
 }
+
+/**
+ * Track the last successful normal-request prompt size separately from
+ * compaction summary requests. Summary usage must not become the baseline for
+ * measuring how much context a compaction actually freed.
+ */
+export function createCompactionLedger(initialNormalInput = 0) {
+  let lastNormalInput = Math.max(0, Number(initialNormalInput) || 0)
+  const pending = new Map()
+  const totalInputOf = (usage = {}) =>
+    Math.max(0, Number(usage.inputTokens) || 0) +
+    Math.max(0, Number(usage.cacheReadTokens) || 0) +
+    Math.max(0, Number(usage.cacheWriteTokens) || 0)
+  const pendingOf = (id) => {
+    const key = String(id ?? '')
+    let state = pending.get(key)
+    if (!state) {
+      state = { baselineInput: lastNormalInput, hasShadowed: false, shadowedTokens: 0 }
+      pending.set(key, state)
+    }
+    return state
+  }
+  return {
+    get lastNormalInput() {
+      return lastNormalInput
+    },
+    recordUsage(usage, { compaction = false } = {}) {
+      const totalInput = totalInputOf(usage)
+      if (!compaction) lastNormalInput = totalInput
+      return totalInput
+    },
+    startCompaction(id) {
+      pending.set(String(id ?? ''), {
+        baselineInput: lastNormalInput,
+        hasShadowed: false,
+        shadowedTokens: 0,
+      })
+    },
+    noteCompactionSummary(id, shadowedTokenCount) {
+      const state = pendingOf(id)
+      if (shadowedTokenCount === undefined || shadowedTokenCount === null || shadowedTokenCount === '') return
+      const n = Number(shadowedTokenCount)
+      if (!Number.isFinite(n) || n < 0) return
+      state.hasShadowed = true
+      state.shadowedTokens = n
+    },
+    endCompaction(id, { entryId, at: timestamp } = {}) {
+      const key = String(id ?? '')
+      const state = pending.get(key) || {
+        baselineInput: lastNormalInput,
+        hasShadowed: false,
+        shadowedTokens: 0,
+      }
+      pending.delete(key)
+      const baselineInput = Number.isFinite(Number(state.baselineInput))
+        ? Number(state.baselineInput)
+        : 0
+      return {
+        id: entryId || id || randomUUID(),
+        at: timestamp || at(),
+        savedTokens: state.hasShadowed ? state.shadowedTokens : 0,
+        baselineInput,
+        threshold: '60%',
+        hasShadowed: state.hasShadowed,
+        ...(state.hasShadowed ? {} : { pendingMeasure: true }),
+      }
+    },
+    cancelCompaction(id) {
+      pending.delete(String(id ?? ''))
+    },
+    applyPostCompactionUsage(compactions, usageOrInput) {
+      const totalInput =
+        typeof usageOrInput === 'number' ? usageOrInput : totalInputOf(usageOrInput)
+      if (!(Number.isFinite(totalInput) && totalInput > 0)) return false
+      const list = Array.isArray(compactions) ? compactions : []
+      const entry = list.at(-1)
+      if (!entry || entry.measureApplied) return false
+      const baseline = Number(entry.baselineInput)
+      if (!(Number.isFinite(baseline) && baseline > 0)) return false
+      const measured = Math.max(0, baseline - totalInput)
+      entry.measuredSavedTokens = measured
+      entry.measureApplied = true
+      if (!entry.hasShadowed) {
+        entry.savedTokens = measured
+        delete entry.pendingMeasure
+      }
+      return true
+    },
+  }
+}
+
 export function studio({ data, all, one, save, db, catalog, modelProfile, shared, isSkillDisabled, memory }) {
   const skillRoot = join(data, 'skills')
   const rt = nativePlugin(busy, modelProfile)
@@ -326,6 +417,14 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       billing: null,
       compactions: [],
     }
+    const previousNormalInput =
+      Number(
+        [...t.messages]
+          .reverse()
+          .find((m) => m?.role === 'assistant' && Number(m?.tokens?.lastInput) > 0)?.tokens
+          ?.lastInput,
+      ) || 0
+    const compactionLedger = createCompactionLedger(previousNormalInput)
     const fallback =
       !t.resumable && t.messages.length
         ? t.messages
@@ -347,7 +446,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     const allowed = new Set(
       registeredTools().filter(
         (n) =>
-          (!['write_artifact', 'patch_artifact', 'propose_action', 'write_skill', 'write_plugin', 'install_plugin', 'uninstall_plugin'].includes(n) || mode !== 'plan') &&
+          (!['write_artifact', 'patch_artifact', 'propose_action', 'write_skill', 'write_plugin', 'install_plugin', 'uninstall_plugin', 'delete_source'].includes(n) || mode !== 'plan') &&
           (!['web_search', 'open_source'].includes(n) || web) &&
           (!['deal_brief', 'propose_action'].includes(n) || deal),
       ),
@@ -469,6 +568,7 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
         return { ok: true, entries: mem.runtimeCount() }
       },
       readMemory() {
+        if (!mem.getSettings().runtime_enabled) return { text: '', entries: 0, disabled: true }
         return { text: mem.runtimeText(), entries: mem.runtimeCount() }
       },
       forgetMemory(match) {
@@ -710,6 +810,62 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
         if (sharedKey) check(false, '共享资料库未启用，无法读取该资料')
         check(false, '资料不存在')
       },
+      async deleteSource(x) {
+        const rawId = str(typeof x?.id === 'string' ? x.id : '', 200)
+        const rawUrl = x?.url ? webUrl(x.url).href : ''
+        check(Boolean(rawId || rawUrl), '请提供资料 ID 或原文链接')
+        const hasVersion = x?.version !== undefined && x?.version !== null && x?.version !== ''
+        const baseVersion = hasVersion ? x.version : undefined
+        const sharedMode = Boolean(shared?.collaborative && typeof shared.deleteSource === 'function')
+        const deleteLocal = (local) => {
+          if (baseVersion !== undefined) {
+            check(
+              Number.isFinite(Number(baseVersion)) && Number(baseVersion) === Number(local.version),
+              '版本冲突：资料已被其他租户修改，请刷新后重试',
+            )
+          }
+          erase(s, 'sources', local.id)
+          return { ok: true, id: local.id, deleted: true, scope: 'local', title: local.title || '', message: '已删除资料库中的该条目' }
+        }
+        const deleteShared = async (id) => {
+          if (!sharedMode) check(false, '共享资料库未启用，无法删除共享资料')
+          const actor = process.env.TENANT_USER || 'local'
+          try {
+            await shared.deleteSource(actor, sourceIdOf(id), baseVersion)
+          } catch (e) {
+            if (e && e.status === 409) check(false, '版本冲突：资料已被其他租户修改，请刷新后重试')
+            if (e && e.status === 404) check(false, '资料不存在或已被删除')
+            if (e && e.status === 400) check(false, String(e.message || '资料 ID 无效').slice(0, 200))
+            check(false, '共享资料库暂时不可用，请稍后重试')
+          }
+          await shared.refresh().catch(() => {})
+          return { ok: true, id: sourceIdOf(id), deleted: true, scope: 'shared', message: '已从共享资料库删除，其他租户资料库中不再显示' }
+        }
+        if (rawId) {
+          if (rawId.startsWith('shared:src:')) return deleteShared(rawId)
+          if (rawId.startsWith('shared:')) check(false, '资料 ID 无效')
+          const local = one(s, 'sources', rawId)
+          if (local && !isSharedId(local.id)) return deleteLocal(local)
+          if (sharedMode) return deleteShared(rawId)
+          check(false, '找不到对应资料，请先用 library_search 确认资料 ID')
+        }
+        const localHit = all(s, 'sources').find(
+          (item) => item && !isSharedId(item.id) && item.url === rawUrl,
+        )
+        if (localHit) return deleteLocal(localHit)
+        if (!sharedMode) check(false, '找不到对应资料，请先用 library_search 确认资料 ID')
+        let sharedHit = (shared.current?.().sources || []).find(
+          (item) => item && !item.hidden && item.url === rawUrl,
+        )
+        if (!sharedHit && typeof shared.searchSources === 'function') {
+          try {
+            const list = await shared.searchSources(rawUrl, { limit: 8 })
+            sharedHit = (list || []).find((item) => item && item.url === rawUrl && !item.hidden)
+          } catch {}
+        }
+        if (!sharedHit) check(false, '找不到对应资料，请先用 library_search 确认资料 ID')
+        return deleteShared(sharedHit.sharedId ?? sharedHit.id)
+      },
       get sources() {
         return [...(shared?.current?.().sources || []), ...all(s, 'sources')]
       },
@@ -768,14 +924,29 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
       },
       usage(u, meta = {}) {
         bot.calls = j.calls
-        bot.tokens.input += u.inputTokens
+        const compactionRequest = Boolean(meta.compaction)
+        const cached = Math.max(0, Number(u.cacheReadTokens) || 0)
+        const totalInput = compactionLedger.recordUsage(u, { compaction: compactionRequest })
+        if (!compactionRequest) {
+          compactionLedger.applyPostCompactionUsage(bot.compactions, totalInput)
+          bot.tokens.lastInput = totalInput
+        }
+        bot.tokens.input += totalInput
         bot.tokens.output += u.outputTokens
-        bot.tokens.cached += u.cacheReadTokens
+        bot.tokens.cached += cached
         bot.tokens.reasoning = (bot.tokens.reasoning || 0) + (u.reasoningTokens || 0)
-        bot.tokens.lastInput = u.inputTokens
-        bot.billing = addUsageToBilling(bot.model, bot.billing, u, meta.at instanceof Date ? meta.at : new Date(), {
-          compaction: Boolean(meta.compaction),
-        })
+        bot.billing = addUsageToBilling(
+          bot.model,
+          bot.billing,
+          {
+            input: totalInput,
+            output: u.outputTokens,
+            cached,
+            reasoning: u.reasoningTokens || 0,
+          },
+          meta.at instanceof Date ? meta.at : new Date(),
+          { compaction: compactionRequest },
+        )
         show()
       },
       start(name, title, x) {
@@ -892,29 +1063,30 @@ export function studio({ data, all, one, save, db, catalog, modelProfile, shared
     async function drive() {
       let handle
       let offCompaction = null
-      const compactSaved = new Map()
       try {
         if (typeof h.ctx.on === 'function') {
           offCompaction = h.ctx.on('session/event', (session, event) => {
             if (!session || session.id !== t.id || !event) return
             if (event.type === 'compaction/start') {
+              compactionLedger.startCompaction(event.data?.compactionId)
               j.status('正在压缩上下文…')
             } else if (event.type === 'compaction/summary') {
-              compactSaved.set(event.data?.compactionId, Number(event.data?.shadowedTokenCount) || 0)
+              compactionLedger.noteCompactionSummary(
+                event.data?.compactionId,
+                event.data?.shadowedTokenCount,
+              )
             } else if (event.type === 'compaction/end') {
               const id = event.data?.compactionId
-              const saved = compactSaved.get(id) || 0
-              compactSaved.delete(id)
               if (event.data?.error) {
+                compactionLedger.cancelCompaction(id)
                 j.status('上下文压缩未完成，继续任务')
                 return
               }
-              ;(bot.compactions ??= []).push({
-                id: id || randomUUID(),
+              const entry = compactionLedger.endCompaction(id, {
+                entryId: id || randomUUID(),
                 at: at(),
-                savedTokens: saved,
-                threshold: '60%',
               })
+              ;(bot.compactions ??= []).push(entry)
               j.status('上下文已自动压缩')
               show()
             }

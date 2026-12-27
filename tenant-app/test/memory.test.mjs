@@ -61,10 +61,13 @@ test('记忆上下文 · 重要度排序、预算截断、模块总开关与迁�
   assert.deepEqual(mem.buildContext({ query: '' }), { prompt: '', refs: [] })
   mem.updateSettings({ runtime_budget_chars: 4000 })
 
-  // Runtime master switch removes the whole section from the prompt.
+  // Runtime master switch removes the whole section from the prompt and compatibility text.
   mem.updateSettings({ runtime_enabled: false })
   assert.deepEqual(mem.buildContext({ query: '' }), { prompt: '', refs: [] })
+  assert.equal(mem.runtimeText(), '', 'read_memory compatibility text must honor runtime_enabled')
+  assert.throws(() => mem.read('runtime', high.id), /总开关已关闭/)
   mem.updateSettings({ runtime_enabled: true })
+  assert.match(mem.runtimeText(), /高优先级的核心偏好内容/)
 
   const docHigh = mem.createDocument({
     title: '政务云报价高优档案',
@@ -162,6 +165,11 @@ test('记忆上下文 · 重要度排序、预算截断、模块总开关与迁�
   assert.equal(mem.read('runtime', high.id).text, '高优先级的核心偏好内容')
   mem.updateRuntime(high.id, { enabled: false })
   assert.throws(() => mem.read('runtime', high.id), /已停用/)
+  assert.doesNotMatch(mem.runtimeText(), /高优先级的核心偏好内容/)
+  mem.updateRuntime(high.id, { enabled: true })
+  assert.match(mem.runtimeText(), /高优先级的核心偏好内容/)
+  assert.match(mem.buildContext({ query: '' }).prompt, /高优先级的核心偏好内容/)
+  mem.updateRuntime(high.id, { enabled: false })
 
   // saveTarget targets + validation.
   const sr = mem.saveTarget({ target: 'runtime', text: '保存到运行时', importance: 'high' })
@@ -391,7 +399,35 @@ test('记忆系统 · 迁移、CRUD、召回、记忆工具与 save-turn', { tim
   assert.doesNotMatch(chat.system, /## 运行时记忆/)
   assert.doesNotMatch(chat.system, /优先推荐昇腾 950 系列/)
   assert.ok(!(chat.answer.memoryRefs || []).some((r) => r.action === 'injected'))
+
+  // Legacy read_memory tool also honors runtime_enabled (no runtime text while disabled).
+  scripts.push({ tool: 'read_memory', args: {} }, { text: '读取完成' })
+  const readDisabledRun = await ok('studio/run', {
+    text: '读取长期记忆',
+    mode: 'agent',
+    web: false,
+  })
+  const readDisabledThread = await done(readDisabledRun.id)
+  const readDisabledStep = readDisabledThread.messages
+    .at(-1)
+    .steps.find((s) => s.name === 'read_memory')
+  assert.ok(readDisabledStep && readDisabledStep.ok, JSON.stringify(readDisabledStep))
+  assert.doesNotMatch(readDisabledStep.preview, /优先推荐昇腾 950 系列/)
+  assert.match(readDisabledStep.preview, /"text":\s*""/)
+
   await ok('memory/settings', { runtime_enabled: true })
+  scripts.push({ tool: 'read_memory', args: {} }, { text: '读取完成' })
+  const readEnabledRun = await ok('studio/run', {
+    text: '再次读取长期记忆',
+    mode: 'agent',
+    web: false,
+  })
+  const readEnabledThread = await done(readEnabledRun.id)
+  const readEnabledStep = readEnabledThread.messages
+    .at(-1)
+    .steps.find((s) => s.name === 'read_memory')
+  assert.ok(readEnabledStep && readEnabledStep.ok, JSON.stringify(readEnabledStep))
+  assert.match(readEnabledStep.preview, /优先推荐昇腾 950 系列/)
   chat = await runChat('你好，先打个招呼')
   assert.match(chat.system, /## 运行时记忆（长期有效；与当前用户要求冲突时以当前要求为准）/)
   assert.match(chat.system, /- \[高\] 优先推荐昇腾 950 系列/)

@@ -343,7 +343,7 @@ export function createSharedFeed({
 
   async function deleteSource(actor, id, baseVersion) {
     if (!itemsEndpoint) throw new Error('共享资料库未配置')
-    const body = baseVersion === undefined ? undefined : { baseVersion }
+    const body = baseVersion === undefined || baseVersion === null ? undefined : { baseVersion }
     return send('DELETE', itemsEndpoint + '/' + encodeURIComponent(id), actor, body)
   }
 
@@ -356,7 +356,7 @@ export function createSharedFeed({
 
   async function deleteProduct(actor, id, baseVersion) {
     if (!productsService) throw new Error('公共产品库未配置')
-    const body = baseVersion === undefined ? undefined : { baseVersion }
+    const body = baseVersion === undefined || baseVersion === null ? undefined : { baseVersion }
     return send('DELETE', productsService + '/' + encodeURIComponent(id), actor, body)
   }
 

@@ -342,6 +342,18 @@ function parseBaseVersion(body) {
   return n
 }
 
+/** Optional optimistic-lock version for DELETE; malformed values become a 409 mismatch. */
+function parseDeleteBaseVersion(body) {
+  const raw = body?.baseVersion
+  if (raw === undefined || raw === null || raw === '') return null
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return raw
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const n = Number(raw.trim())
+    if (Number.isSafeInteger(n) && n >= 0) return n
+  }
+  return NaN
+}
+
 function parseUrl(value) {
   if (typeof value !== 'string') throw new HttpError(400, 'url is required')
   const url = value.trim()
@@ -768,12 +780,15 @@ export function createService(options = {}) {
     }
   }
 
-  function handleSoftDeleteItem(id, actor, res) {
+  function handleSoftDeleteItem(id, actor, res, baseVersion = null) {
     const now = nowIso()
     db.exec('BEGIN IMMEDIATE')
     try {
       const row = selectItem.get(id)
       if (!row) throw new HttpError(404, 'item not found')
+      if (baseVersion !== null && baseVersion !== row.version) {
+        throw new HttpError(409, 'version conflict', {}, { item: toItem(row) })
+      }
       const version = row.version + 1
       softDeleteItemStmt.run(version, actor, now, id)
       insertVersion.run(
@@ -925,13 +940,16 @@ export function createService(options = {}) {
     }
   }
 
-  function handleSetProductHidden(id, hidden, actor, res) {
+  function handleSetProductHidden(id, hidden, actor, res, baseVersion = null) {
     const now = nowIso()
     let row
     db.exec('BEGIN IMMEDIATE')
     try {
       const existing = selectProduct.get(id)
       if (!existing) throw new HttpError(404, 'product not found')
+      if (baseVersion !== null && baseVersion !== existing.version) {
+        throw new HttpError(409, 'version conflict', {}, { item: toProduct(existing) })
+      }
       const version = existing.version + 1
       const hiddenFlag = hidden ? 1 : 0
       updateProduct.run(existing.name, existing.body, version, hiddenFlag, actor, now, id)
@@ -1088,7 +1106,8 @@ export function createService(options = {}) {
         requireReader(req, serviceToken)
         const body = await readOptionalJsonBody(req, bodyLimit)
         const actor = actorFrom(req, body)
-        handleSoftDeleteItem(segments[2], actor, res)
+        const baseVersion = parseDeleteBaseVersion(body)
+        handleSoftDeleteItem(segments[2], actor, res, baseVersion)
         return
       }
       throw methodNotAllowed(['GET', 'DELETE'])
@@ -1124,7 +1143,8 @@ export function createService(options = {}) {
         requireReaderOrAdmin(req, serviceToken, adminToken)
         const body = await readOptionalJsonBody(req, bodyLimit)
         const actor = actorFrom(req, body)
-        handleSetProductHidden(segments[2], true, actor, res)
+        const baseVersion = parseDeleteBaseVersion(body)
+        handleSetProductHidden(segments[2], true, actor, res, baseVersion)
         return
       }
       throw methodNotAllowed(['GET', 'DELETE'])

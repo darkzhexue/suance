@@ -281,4 +281,43 @@ test('save_source 对话工具 · 写入资料库、按 URL 更新、不写长�
   })
   assert.equal(tooLong.status, 400)
   assert.match((await tooLong.json()).error, /200000/)
+
+  // delete_source works by id and URL, and reports missing entries cleanly.
+  scripts.push(
+    { tool: 'delete_source', args: { id: saved.id } },
+    { tool: 'library_search', args: { query: 'CONTENT-ONLY-77' } },
+    { text: '已删除旧条目' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '删除旧的单独条目', mode: 'agent', web: false })
+  thread = await done(run.id)
+  answer = thread.messages.at(-1)
+  assert.equal(answer.error, undefined)
+  const deleteStep = answer.steps.find((s) => s.name === 'delete_source')
+  assert.ok(deleteStep && deleteStep.ok, JSON.stringify(deleteStep))
+  assert.match(deleteStep.preview, /已删除/)
+  const afterDeleteSearch = answer.steps.find((s) => s.name === 'library_search')
+  assert.ok(afterDeleteSearch && afterDeleteSearch.ok)
+  assert.doesNotMatch(afterDeleteSearch.preview, /Atlas 950/)
+  state = await api('state')
+  assert.equal(state.sources.some((s) => s.id === saved.id), false)
+
+  scripts.push(
+    { tool: 'delete_source', args: { url: 'https://github.com/example/repo' } },
+    { text: '已按链接删除' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '按链接删除手动资料', mode: 'agent', web: false })
+  thread = await done(run.id)
+  state = await api('state')
+  assert.equal(state.sources.some((s) => s.url === 'https://github.com/example/repo'), false)
+
+  scripts.push(
+    { tool: 'delete_source', args: { id: 'no-such-source' } },
+    { text: '未找到' },
+  )
+  run = await api('studio/run', { id: thread.id, text: '删除不存在的资料', mode: 'agent', web: false })
+  thread = await done(run.id)
+  answer = thread.messages.at(-1)
+  const missingDelete = answer.steps.find((s) => s.name === 'delete_source')
+  assert.equal(missingDelete.ok, false)
+  assert.match(missingDelete.preview, /找不到对应资料/)
 })

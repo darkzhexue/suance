@@ -1,4 +1,4 @@
-import { createUrlChecker, publicWebUrl } from './url.mjs'
+import { createEgressGate, createPinnedProxy, publicWebUrl } from './url.mjs'
 
 const CHROME_PATH = process.env.CHROME_PATH || '/usr/bin/google-chrome'
 const UA =
@@ -17,6 +17,9 @@ function textOfError(error) {
   const msg = String(error?.message || error || '')
   if (/Timeout \d+ms exceeded/i.test(msg) || error?.name === 'TimeoutError') return '页面加载超时'
   if (/net::ERR_NAME_NOT_RESOLVED|net::ERR_NAME_RESOLUTION_FAILED/i.test(msg)) return '域名无法解析'
+  if (/net::ERR_TUNNEL_CONNECTION_FAILED|net::ERR_PROXY_CONNECTION_FAILED/i.test(msg)) {
+    return '目标地址被安全策略拦截或连接失败'
+  }
   if (/net::ERR_(?:CONNECTION|FAILED|TIMED_OUT|SSL|CERT|INTERNET|ADDRESS|BLOCKED)/i.test(msg)) return '网络连接失败'
   return ''
 }
@@ -38,42 +41,60 @@ async function extractBody(page) {
 
 /**
  * Launch a fresh Chromium process, render one public URL, extract its visible text,
- * then always close the browser so memory is released immediately.
+ * then always close the browser and its loopback egress proxy so memory is released
+ * immediately. All Chromium traffic is forced through a pinned CONNECT proxy that
+ * validates every destination hostname and connects to the verified IPv4 directly.
  */
-export async function renderPage(rawUrl, { signal, waitMs = 0, scroll = true } = {}) {
+export async function renderPage(
+  rawUrl,
+  { signal, waitMs = 0, scroll = true, resolve4, connect } = {},
+) {
   const started = Date.now()
-  const checker = createUrlChecker({ signal })
-  const safeUrl = await checker.main(rawUrl)
+  const gate = createEgressGate({ signal, resolve4 })
+  const { url: safeUrl } = await gate.checkUrl(rawUrl)
   if (signal?.aborted) throw new RenderError('渲染已取消', 499)
   const { chromium } = await import('playwright-core')
 
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: CHROME_PATH,
-    timeout: 12000,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--disable-extensions',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-default-apps',
-      '--disable-sync',
-      '--metrics-recording-only',
-      '--mute-audio',
-      '--no-first-run',
-      '--safebrowsing-disable-auto-update',
-    ],
-  })
+  let proxy
+  try {
+    proxy = await createPinnedProxy({ gate, signal, connect })
+  } catch {
+    throw new RenderError('浏览器安全代理启动失败', 500)
+  }
 
+  let browser, context, page
   const closeOnAbort = () => {
-    browser.close().catch(() => {})
+    browser?.close().catch(() => {})
+    proxy?.close().catch(() => {})
   }
   signal?.addEventListener('abort', closeOnAbort, { once: true })
-  let context, page
   try {
+    if (signal?.aborted) throw new RenderError('渲染已取消', 499)
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: CHROME_PATH,
+      timeout: 12000,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-component-update',
+        '--disable-default-apps',
+        '--disable-sync',
+        '--metrics-recording-only',
+        '--mute-audio',
+        '--no-first-run',
+        '--safebrowsing-disable-auto-update',
+        '--disable-quic',
+        '--dns-prefetch-disable',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+        `--proxy-server=http://127.0.0.1:${proxy.port}`,
+        '--proxy-bypass-list=<-loopback>',
+      ],
+    })
     if (signal?.aborted) throw new RenderError('渲染已取消', 499)
     context = await browser.newContext({
       viewport: { width: 1365, height: 900 },
@@ -90,7 +111,7 @@ export async function renderPage(rawUrl, { signal, waitMs = 0, scroll = true } =
       try {
         const type = req.resourceType()
         if (['image', 'media', 'font'].includes(type)) return await route.abort()
-        await checker.request(req.url())
+        await gate.checkUrl(req.url())
         return await route.continue()
       } catch {
         return await route.abort().catch(() => {})
@@ -133,7 +154,7 @@ export async function renderPage(rawUrl, { signal, waitMs = 0, scroll = true } =
 
     const finalUrl = page.url()
     const safeFinal = publicWebUrl(finalUrl)
-    await checker.main(safeFinal.href)
+    await gate.checkUrl(safeFinal.href)
     const title = (await page.title().catch(() => '')).trim().slice(0, 200)
     const text = await extractBody(page)
     if (text.length < 80)
@@ -157,6 +178,7 @@ export async function renderPage(rawUrl, { signal, waitMs = 0, scroll = true } =
   } finally {
     signal?.removeEventListener('abort', closeOnAbort)
     await context?.close().catch(() => {})
-    await browser.close().catch(() => {})
+    await browser?.close().catch(() => {})
+    await proxy?.close().catch(() => {})
   }
 }

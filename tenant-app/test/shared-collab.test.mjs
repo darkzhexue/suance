@@ -7,6 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { createService as createLibraryService } from '../../shared/library-service/server.mjs'
 import { createSharedFeed } from '../lib/shared.mjs'
 
@@ -295,17 +296,41 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
   assert.equal(conflict.status, 409)
   assert.match(conflict.data.error, /版本冲突/)
 
-  // Delete: soft-hides in library and disappears from state.
-  const removed = await ok('remove/sources', {
+  // Delete: soft-hides in library and disappears from state; stale client version conflicts.
+  const newSourceV2 = await libService(
+    '/v1/items',
+    {
+      id: newLibId,
+      title: '新增共享资料（v2）',
+      url: newUrl,
+      excerpt: '其他租户更新后的摘录',
+      baseVersion: 1,
+    },
+    'bob',
+  )
+  assert.equal(newSourceV2.status, 200)
+  assert.equal(newSourceV2.data.version, 2)
+  const staleSourceDelete = await api('remove/sources', {
     id: 'shared:src:' + newLibId,
     version: 1,
+  })
+  assert.equal(staleSourceDelete.status, 409)
+  assert.match(staleSourceDelete.data.error, /版本冲突/)
+  assert.equal(staleSourceDelete.data.item.version, 2)
+  const stillNotHidden = await libService('/v1/items/' + newLibId)
+  assert.equal(stillNotHidden.data.hidden, false)
+  assert.equal(stillNotHidden.data.version, 2)
+  await ok('shared/refresh', {})
+  const removed = await ok('remove/sources', {
+    id: 'shared:src:' + newLibId,
+    version: 2,
   })
   assert.deepEqual(removed, { ok: true })
   state = await ok('state')
   assert.equal(state.sources.some((s) => s.url === newUrl), false)
   const hiddenCheck = await libService('/v1/items/' + newLibId)
   assert.equal(hiddenCheck.data.hidden, true)
-  assert.equal(hiddenCheck.data.version, 2)
+  assert.equal(hiddenCheck.data.version, 3)
   assert.equal(hiddenCheck.data.updated_by, 'alice')
   // Removing a missing id surfaces 404 cleanly.
   const missingSource = await api('remove/sources', { id: 'shared:src:nope', version: 1 })
@@ -358,16 +383,34 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
   state = await ok('state')
   assert.ok(state.products.some((p) => p.id === createdProduct.id))
 
-  // Remove hides the shared product (soft delete) and drops it from state.
+  // Remove hides the shared product (soft delete) and drops it from state; stale version conflicts.
   const p3 = state.products.find((p) => p.id === 'p3')
   assert.equal(p3.version, 1)
-  const p3removed = await ok('remove/products', { id: 'p3', version: p3.version })
+  const p3v2 = await libService(
+    '/v1/products',
+    { ...seedProduct('p3', '共享产品三（v2）'), baseVersion: 1 },
+    'bob',
+  )
+  assert.equal(p3v2.status, 200)
+  assert.equal(p3v2.data.version, 2)
+  const staleProductDelete = await api('remove/products', { id: 'p3', version: 1 })
+  assert.equal(staleProductDelete.status, 409)
+  assert.match(staleProductDelete.data.error, /版本冲突/)
+  assert.equal(staleProductDelete.data.item.version, 2)
+  const p3StillVisible = await libService('/v1/products/p3')
+  assert.equal(p3StillVisible.data.hidden, false)
+  assert.equal(p3StillVisible.data.version, 2)
+  await ok('shared/refresh', {})
+  state = await ok('state')
+  const p3current = state.products.find((p) => p.id === 'p3')
+  assert.equal(p3current.version, 2)
+  const p3removed = await ok('remove/products', { id: 'p3', version: p3current.version })
   assert.deepEqual(p3removed, { ok: true })
   state = await ok('state')
   assert.equal(state.products.some((p) => p.id === 'p3'), false)
   const p3hidden = await libService('/v1/products/p3')
   assert.equal(p3hidden.data.hidden, true)
-  assert.equal(p3hidden.data.version, 2)
+  assert.equal(p3hidden.data.version, 3)
   assert.equal(p3hidden.data.updated_by, 'alice')
   const missingProduct = await api('remove/products', { id: 'no-such-product', version: 1 })
   assert.equal(missingProduct.status, 404)
@@ -424,6 +467,154 @@ test('协作模式 · 共享产品/资料读写、版本冲突、软删除与对
   assert.equal(studioState.has_content, true)
   assert.equal(studioState.content_chars, collabContent.length)
   assert.equal('content' in studioState, false)
+
+  // delete_source passes version through the collaborative tool: stale version conflicts, current version succeeds.
+  scripts.push(
+    { tool: 'delete_source', args: { id: studioSource.id, version: 999 } },
+    { tool: 'delete_source', args: { id: studioSource.id, version: studioSource.version } },
+    { text: '已删除共享条目' },
+  )
+  const deleteRun = await ok('studio/run', {
+    id: thread.id,
+    text: '删除这条旧的共享条目',
+    mode: 'agent',
+    web: false,
+  })
+  const deleteThread = await done(deleteRun.id)
+  const deleteAnswer = deleteThread.messages.at(-1)
+  assert.equal(deleteAnswer.error, undefined)
+  const deleteSteps = deleteAnswer.steps.filter((s) => s.name === 'delete_source')
+  assert.equal(deleteSteps.length, 2)
+  assert.equal(deleteSteps[0].ok, false)
+  assert.match(deleteSteps[0].preview, /版本冲突/)
+  assert.ok(deleteSteps[1].ok, JSON.stringify(deleteSteps[1]))
+  assert.match(deleteSteps[1].preview, /已从共享资料库删除/)
+  const deletedItem = await libService('/v1/items/' + studioSource.id)
+  assert.equal(deletedItem.data.hidden, true)
+  assert.equal(deletedItem.data.version, 2)
+  assert.equal(deletedItem.data.updated_by, 'alice')
+  state = await ok('state')
+  assert.equal(state.sources.some((s) => s.url === 'https://github.com/example/studio-source'), false)
+
+  // Collaborative mode: URL deletion of a local legacy source must stay local and never hit the shared service.
+  const localUrl = 'https://github.com/example/local-only-source'
+  const localSourceId = 'local-collab-source-1'
+  {
+    const localDb = new DatabaseSync(join(dir, 'hub.db'))
+    try {
+      localDb
+        .prepare('INSERT OR REPLACE INTO items(space,kind,id,body) VALUES(?,?,?,?)')
+        .run(
+          'real',
+          'sources',
+          localSourceId,
+          JSON.stringify({
+            id: localSourceId,
+            title: '租户本地资料',
+            url: localUrl,
+            excerpt: '仅租户本地的资料',
+            content: '',
+            version: 1,
+            updated: new Date().toISOString(),
+          }),
+        )
+    } finally {
+      localDb.close()
+    }
+  }
+  scripts.push(
+    { tool: 'delete_source', args: { url: localUrl } },
+    { text: '已删除本地资料' },
+  )
+  const localRun = await ok('studio/run', {
+    id: thread.id,
+    text: '按链接删除租户本地资料',
+    mode: 'agent',
+    web: false,
+  })
+  const localThread = await done(localRun.id)
+  const localAnswer = localThread.messages.at(-1)
+  assert.equal(localAnswer.error, undefined)
+  const localDeleteStep = localAnswer.steps.find((s) => s.name === 'delete_source')
+  assert.ok(localDeleteStep && localDeleteStep.ok, JSON.stringify(localDeleteStep))
+  assert.match(localDeleteStep.preview, /已删除资料库中的该条目/)
+  state = await ok('state')
+  assert.equal(state.sources.some((s) => s.url === localUrl), false)
+  const sharedLookup = await libService('/v1/items?query=' + encodeURIComponent(localSourceId))
+  assert.equal(sharedLookup.data.total, 0, 'shared service must not receive the local source id')
+
+  // Collaborative mode: URL deletion of a shared source uses baseVersion and returns 409 on stale version.
+  const sharedUrl = 'https://github.com/example/url-delete-conflict'
+  const sharedSaved = await ok('save/sources', {
+    title: '共享 URL 删除测试',
+    url: sharedUrl,
+    excerpt: 'v1',
+  })
+  const sharedDeleteId = sharedSaved.id
+  assert.ok(sharedDeleteId)
+  const sharedUrlV2 = await libService(
+    '/v1/items',
+    {
+      id: sharedDeleteId,
+      title: '共享 URL 删除测试 v2',
+      url: sharedUrl,
+      excerpt: 'v2',
+      baseVersion: 1,
+    },
+    'bob',
+  )
+  assert.equal(sharedUrlV2.status, 200)
+  assert.equal(sharedUrlV2.data.version, 2)
+  await ok('shared/refresh', {})
+  scripts.push(
+    { tool: 'delete_source', args: { url: sharedUrl, version: 1 } },
+    { text: '冲突' },
+  )
+  const urlConflictRun = await ok('studio/run', {
+    id: thread.id,
+    text: '用旧版本按链接删除共享资料',
+    mode: 'agent',
+    web: false,
+  })
+  const urlConflictThread = await done(urlConflictRun.id)
+  const urlConflictStep = urlConflictThread.messages.at(-1).steps.find((s) => s.name === 'delete_source')
+  assert.equal(urlConflictStep.ok, false)
+  assert.match(urlConflictStep.preview, /版本冲突/)
+  const stillShared = await libService('/v1/items/' + sharedDeleteId)
+  assert.equal(stillShared.data.hidden, false)
+  assert.equal(stillShared.data.version, 2)
+
+  scripts.push(
+    { tool: 'delete_source', args: { url: sharedUrl, version: 2 } },
+    { text: '已按链接删除共享资料' },
+  )
+  const urlDeleteRun = await ok('studio/run', {
+    id: thread.id,
+    text: '按链接删除共享资料',
+    mode: 'agent',
+    web: false,
+  })
+  const urlDeleteThread = await done(urlDeleteRun.id)
+  const urlDeleteStep = urlDeleteThread.messages.at(-1).steps.find((s) => s.name === 'delete_source')
+  assert.ok(urlDeleteStep && urlDeleteStep.ok, JSON.stringify(urlDeleteStep))
+  const hiddenUrlItem = await libService('/v1/items/' + sharedDeleteId)
+  assert.equal(hiddenUrlItem.data.hidden, true)
+  assert.equal(hiddenUrlItem.data.version, 3)
+
+  scripts.push(
+    { tool: 'delete_source', args: { url: 'https://github.com/example/no-such-source-xyz' } },
+    { text: '未找到' },
+  )
+  const missingUrlRun = await ok('studio/run', {
+    id: thread.id,
+    text: '删除不存在的 URL',
+    mode: 'agent',
+    web: false,
+  })
+  const missingUrlThread = await done(missingUrlRun.id)
+  const missingUrlStep = missingUrlThread.messages.at(-1).steps.find((s) => s.name === 'delete_source')
+  assert.equal(missingUrlStep.ok, false)
+  assert.match(missingUrlStep.preview, /找不到对应资料/)
 
   // ---- 5. createSharedFeed derives /v1/items from a bare library base URL ----
   const feed = createSharedFeed({

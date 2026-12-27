@@ -701,7 +701,7 @@ export default {
   function compactionHTML(m) {
     return (m.compactions || [])
       .map((c) => {
-        const saved = Number(c.savedTokens) || 0
+        const saved = Number(c.measuredSavedTokens ?? c.savedTokens) || 0
         return `<details class="compactRow"><summary><span class="compactLead">${icon('archive-restore', 15)}<span>上下文已自动压缩</span></span><span class="compactMeta">${saved ? '释放约 ' + formatM(saved) + ' tokens' : '已摘要较早历史'}</span><span class="chev">${icon('chevron-down', 14)}</span></summary><div class="compactBody">上下文达到 ${esc(c.threshold || '60%')} 阈值后，较早的对话已自动压缩为检查点，近期对话和工具调用保持完整；压缩请求产生的 token 与费用已计入本次账单。</div></details>`
       })
       .join('')
